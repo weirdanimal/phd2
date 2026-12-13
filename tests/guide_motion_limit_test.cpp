@@ -33,7 +33,6 @@ const double kInf = std::numeric_limits<double>::infinity();
 EligibilityInputs C11Inputs()
 {
     EligibilityInputs in;
-    in.isPrimaryScope = true;
     in.aoConfigured = false;
     in.raCalibrated = true;
     in.raRatePxPerMs = 0.006537;
@@ -200,13 +199,6 @@ TEST(MotionEligibility, AoConfiguredIsIneligible)
     EligibilityInputs in = C11Inputs();
     in.aoConfigured = true;
     EXPECT_STREQ(MotionEligibility(in), "AO configured");
-}
-
-TEST(MotionEligibility, NonPrimaryScopeIsIneligible)
-{
-    EligibilityInputs in = C11Inputs();
-    in.isPrimaryScope = false;
-    EXPECT_STREQ(MotionEligibility(in), "not the primary scope");
 }
 
 TEST(MotionEligibility, UncalibratedOrInvalidRaRateIsIneligible)

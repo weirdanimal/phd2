@@ -2,11 +2,7 @@
 
 #include <gtest/gtest.h>
 
-#include <type_traits>
-
 using namespace MotionLimit;
-
-static_assert(std::is_trivially_copyable<Decision>::value, "Decision is copied through memset-zeroed messages");
 
 namespace
 {
@@ -57,7 +53,7 @@ HoldSummary Hold(bool wasHeld, int heldFrames)
 uint64_t StartEnabled(MotionLimiter& lim, bool enabled = true)
 {
     lim.Configure(Cfg(enabled, 30, 60));
-    return lim.StartSession(kT0, Ptg(10, 70), nullptr);
+    return lim.StartSession(Ptg(10, 70), nullptr);
 }
 
 // Records 24 arc-seconds west, so a 7.2 arc-second RA half projects to 31.2.
@@ -216,10 +212,10 @@ TEST(MotionLimiter, StaleCancelMatrix)
             {
                 MotionLimiter lim;
                 lim.Configure(Cfg(enabled != 0, 30, 60));
-                const uint64_t s = lim.StartSession(kT0, Ptg(10, 70), eligible ? nullptr : "RA not calibrated");
+                const uint64_t s = lim.StartSession(Ptg(10, 70), eligible ? nullptr : "RA not calibrated");
                 lim.Deactivate();
                 if (afterNewSession)
-                    lim.StartSession(kT0 + 5000, Ptg(10, 70), nullptr);
+                    lim.StartSession(Ptg(10, 70), nullptr);
 
                 const Decision a = lim.Admit(s, Proto(1));
                 const Decision c = lim.Check(kT0 + 6000, s, Vec(1, 0), Vec(0, 0), Proto(1));
@@ -242,11 +238,11 @@ TEST(MotionLimiter, IdsOlderThanThePreviousSessionAreNotCancelled)
 {
     MotionLimiter lim;
     lim.Configure(Cfg(true, 30, 60));
-    const uint64_t s1 = lim.StartSession(kT0, Ptg(10, 70), nullptr);
+    const uint64_t s1 = lim.StartSession(Ptg(10, 70), nullptr);
     lim.Deactivate();
-    lim.StartSession(kT0, Ptg(10, 70), nullptr);
+    lim.StartSession(Ptg(10, 70), nullptr);
     lim.Deactivate();
-    lim.StartSession(kT0, Ptg(10, 70), nullptr);
+    lim.StartSession(Ptg(10, 70), nullptr);
     EXPECT_EQ(lim.Admit(s1, Proto(1)).verdict, Verdict::Unchecked);
 }
 
@@ -291,7 +287,7 @@ TEST(MotionLimiter, NewSessionReleasesHoldButKeepsRecord)
     lim.CountHeldFrame();
     lim.Deactivate();
 
-    const uint64_t s2 = lim.StartSession(kT0 + 2000, Ptg(10, 70), nullptr);
+    const uint64_t s2 = lim.StartSession(Ptg(10, 70), nullptr);
     EXPECT_GT(s2, s);
     EXPECT_FALSE(lim.IsHeld());
     EXPECT_FALSE(lim.TakePendingTrip(s, 4));
@@ -333,7 +329,7 @@ TEST(MotionLimiter, SlewBeyondFiveArcminClearsRecord)
     RecordNet24(lim, s);
     lim.Deactivate();
     lim.SetStopPointing(Ptg(10, 70));
-    lim.StartSession(kT0 + 2000, Ptg(10, 70.2), nullptr);
+    lim.StartSession(Ptg(10, 70.2), nullptr);
     EXPECT_TRUE(lim.Net(kT0 + 2000, 60000) == Vec(0, 0));
 }
 
@@ -345,7 +341,7 @@ TEST(MotionLimiter, SmallOrUnknownPointingChangeKeepsRecord)
         RecordNet24(lim, s);
         lim.Deactivate();
         lim.SetStopPointing(Ptg(10, 70));
-        lim.StartSession(kT0 + 2000, Ptg(10, 70.05), nullptr); // 3 arc-minutes
+        lim.StartSession(Ptg(10, 70.05), nullptr); // 3 arc-minutes
         EXPECT_NEAR(lim.Net(kT0 + 2000, 60000).west, 24.0, 1e-9);
     }
     {
@@ -354,7 +350,7 @@ TEST(MotionLimiter, SmallOrUnknownPointingChangeKeepsRecord)
         RecordNet24(lim, s);
         lim.Deactivate();
         lim.SetStopPointing(Pointing()); // unknown stop pointing
-        lim.StartSession(kT0 + 2000, Ptg(10, 75), nullptr);
+        lim.StartSession(Ptg(10, 75), nullptr);
         EXPECT_NEAR(lim.Net(kT0 + 2000, 60000).west, 24.0, 1e-9);
     }
     {
@@ -363,7 +359,7 @@ TEST(MotionLimiter, SmallOrUnknownPointingChangeKeepsRecord)
         RecordNet24(lim, s);
         lim.Deactivate();
         lim.SetStopPointing(Ptg(10, 70));
-        lim.StartSession(kT0 + 2000, Pointing(), nullptr); // unknown new pointing
+        lim.StartSession(Pointing(), nullptr); // unknown new pointing
         EXPECT_NEAR(lim.Net(kT0 + 2000, 60000).west, 24.0, 1e-9);
     }
     {
@@ -374,7 +370,7 @@ TEST(MotionLimiter, SmallOrUnknownPointingChangeKeepsRecord)
         Pointing bad = Ptg(10, 70);
         bad.decDeg = std::nan("");
         lim.SetStopPointing(bad); // non-finite pointing is as good as unknown
-        lim.StartSession(kT0 + 2000, Ptg(10, 75), nullptr);
+        lim.StartSession(Ptg(10, 75), nullptr);
         EXPECT_NEAR(lim.Net(kT0 + 2000, 60000).west, 24.0, 1e-9);
     }
 }
@@ -383,7 +379,7 @@ TEST(MotionLimiter, IneligibleSessionSendsAndRecordsNothing)
 {
     MotionLimiter lim;
     lim.Configure(Cfg(true, 30, 60));
-    const uint64_t s = lim.StartSession(kT0, Ptg(10, 70), "AO configured");
+    const uint64_t s = lim.StartSession(Ptg(10, 70), "AO configured");
     EXPECT_FALSE(lim.SessionEligible());
     EXPECT_EQ(lim.IneligibleReason(), "AO configured");
     EXPECT_EQ(lim.Admit(s, Proto(1)).verdict, Verdict::Unchecked);
@@ -407,9 +403,8 @@ TEST(MotionLimiter, DecisionCarriesConfigAndSession)
 {
     MotionLimiter lim;
     lim.Configure(Cfg(true, 42.5, 90));
-    const uint64_t s = lim.StartSession(kT0, Ptg(10, 70), nullptr);
+    const uint64_t s = lim.StartSession(Ptg(10, 70), nullptr);
     Decision proto = Proto(9);
-    proto.kind = MoveKind::Deduced;
     proto.frameNumber = 17;
     proto.raMs = 120;
     proto.raDir = AxisDir::West;
@@ -418,7 +413,6 @@ TEST(MotionLimiter, DecisionCarriesConfigAndSession)
     EXPECT_EQ(d.limitArcsec, 42.5);
     EXPECT_EQ(d.windowSec, 90);
     EXPECT_EQ(d.moveSeq, 9u);
-    EXPECT_EQ(d.kind, MoveKind::Deduced);
     EXPECT_EQ(d.frameNumber, 17);
     EXPECT_EQ(d.raMs, 120);
     EXPECT_EQ(d.raDir, AxisDir::West);
@@ -438,7 +432,7 @@ TEST(MotionLimiter, WindowComesFromConfiguration)
 {
     MotionLimiter lim;
     lim.Configure(Cfg(true, 30, 10));
-    const uint64_t s = lim.StartSession(kT0, Ptg(10, 70), nullptr);
+    const uint64_t s = lim.StartSession(Ptg(10, 70), nullptr);
     lim.Record(kT0, s, Vec(24, 0));
     // 20 s later the 24 arc-second move is outside the 10 s window.
     const Decision d = lim.Check(kT0 + 20000, s, Vec(7.2, 0), Vec(0, 0), Proto(1));

@@ -345,7 +345,6 @@ public:
     BacklashComp *GetBacklashComp() const { return m_backlashComp; }
 
     MotionLimit::MotionLimiter& GetMotionLimiter() { return m_motionLimiter; }
-    const MotionLimit::MotionLimiter& GetMotionLimiter() const { return m_motionLimiter; }
     // The motion limit only covers the primary mount when it is a scope and no AO is configured
     bool MotionLimitApplies() const;
     void SetMotionScale(double arcsecPerPx) { m_motionScale = arcsecPerPx; }

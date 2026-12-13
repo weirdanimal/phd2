@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <type_traits>
 
 namespace MotionLimit
 {
@@ -61,19 +62,11 @@ enum class Verdict : int
     WouldTrip
 };
 
-enum class MoveKind : int
-{
-    GuideStep,
-    Deduced,
-    Recovery
-};
-
 // Plain data: it is copied through memset-zeroed messages, so it must stay trivially copyable and
 // hold no strings or other non-trivial members.
 struct Decision
 {
     Verdict verdict = Verdict::Unchecked;
-    MoveKind kind = MoveKind::GuideStep;
     bool ceilingsApply = false;
     uint64_t session = 0;
     uint64_t moveSeq = 0;
@@ -89,6 +82,8 @@ struct Decision
     int decMs = 0;
     AxisDir decDir = AxisDir::None;
 };
+
+static_assert(std::is_trivially_copyable<Decision>::value, "Decision is copied through memset-zeroed messages");
 
 struct HoldSummary
 {
@@ -115,7 +110,7 @@ public:
     // last stop and this one are both valid and more than five arc-minutes apart (the mount was
     // slewed, so earlier motion no longer describes this field). The hold, the held-frame count
     // and any pending trip are cleared. ineligibleReason is nullptr when the limit can be used.
-    uint64_t StartSession(int64_t tMs, const Pointing& start, const char *ineligibleReason);
+    uint64_t StartSession(const Pointing& start, const char *ineligibleReason);
     uint64_t CurrentSession() const; // 0 before the first session
 
     // The session is inactive at once. Idempotent: the hold summary comes back only the first

@@ -148,7 +148,6 @@ inline double SkySeparationDeg(double raHours1, double decDeg1, double raHours2,
 
 struct EligibilityInputs
 {
-    bool isPrimaryScope;
     bool aoConfigured;
     bool raCalibrated;
     double raRatePxPerMs;
@@ -174,8 +173,6 @@ inline double PixelScaleArcsec(const EligibilityInputs& in)
 // The reason the motion limit cannot be used, or nullptr when it can.
 inline const char *MotionEligibility(const EligibilityInputs& in)
 {
-    if (!in.isPrimaryScope)
-        return "not the primary scope";
     if (in.aoConfigured)
         return "AO configured";
     if (!in.raCalibrated || !std::isfinite(in.raRatePxPerMs) || in.raRatePxPerMs <= 0)

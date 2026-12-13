@@ -987,26 +987,7 @@ static bool DecRateUsable(double rate)
 // Sky motion of a pulse in arc-seconds, west and south positive
 static MotionLimit::MotionVec PulseMotion(GUIDE_DIRECTION direction, int durationMs, double ratePxPerMs, double arcsecPerPx)
 {
-    MotionLimit::MotionVec m;
-    const double arcsec = durationMs * ratePxPerMs * arcsecPerPx;
-    switch (direction)
-    {
-    case WEST:
-        m.west = arcsec;
-        break;
-    case EAST:
-        m.west = -arcsec;
-        break;
-    case SOUTH:
-        m.south = arcsec;
-        break;
-    case NORTH:
-        m.south = -arcsec;
-        break;
-    case NONE:
-        break;
-    }
-    return m;
+    return MotionLimit::AxisMotion(Scope::AxisDirFor(direction), durationMs, ratePxPerMs, arcsecPerPx);
 }
 
 // The pulse pair a guide step or deduced move would issue, worked out from copies of the requests
@@ -1065,10 +1046,9 @@ Mount::MOVE_RESULT Mount::MoveOffset(GuiderOffset *ofs, unsigned int moveOptions
     const uint64_t motionSession = ofs->motion.session;
     if (motionMove != MotionMove::Untracked)
     {
-        // every return path, including early returns and errors, then carries a verdict
-        ofs->motion.verdict = MotionLimit::Verdict::Unchecked;
-        // a move left over from a stopped session, or any move while held, is dropped before it can
-        // reach the guide algorithms, the backlash tracking or the mount
+        // Every return path, including early returns and errors, then carries a verdict. A move left
+        // over from a stopped session, or any move while held, is dropped before it can reach the
+        // guide algorithms, the backlash tracking or the mount.
         ofs->motion = m_motionLimiter.Admit(motionSession, ofs->motion);
         if (ofs->motion.verdict == MotionLimit::Verdict::Cancel)
         {
@@ -1142,8 +1122,6 @@ Mount::MOVE_RESULT Mount::MoveOffset(GuiderOffset *ofs, unsigned int moveOptions
                 PreviewMovePulses(this, moveOptions, xDirection, requestedXAmount, yDirection, yDistance);
 
             MotionLimit::Decision proto = ofs->motion;
-            proto.kind =
-                (moveOptions & MOVEOPT_ALGO_DEDUCE) ? MotionLimit::MoveKind::Deduced : MotionLimit::MoveKind::GuideStep;
             proto.raMs = preview.raMs;
             proto.raDir = preview.raDir;
             proto.decMs = preview.decMs;

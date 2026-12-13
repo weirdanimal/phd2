@@ -2298,13 +2298,12 @@ void MyFrame::StartMotionSession()
     if (!pMount->MotionLimitApplies())
     {
         // the session is ineligible, so it never records, checks or cancels; it lets the guide-log
-        // header say why the limit is inactive
-        limiter.StartSession(MotionLimitNowMs(), MotionLimit::Pointing(), "AO configured");
+        // header say why the limit is inactive. No pointing is read for a mount the limit cannot cover.
+        limiter.StartSession(MotionLimit::Pointing(), "AO configured");
         return;
     }
 
     MotionLimit::EligibilityInputs in;
-    in.isPrimaryScope = true;
     in.aoConfigured = false;
     in.raCalibrated = pMount->IsCalibrated();
     in.raRatePxPerMs = pMount->xRate();
@@ -2313,7 +2312,7 @@ void MyFrame::StartMotionSession()
     in.focalLengthMm = m_focalLength;
     in.binning = pCamera ? pCamera->GetBinning() : 0;
 
-    limiter.StartSession(MotionLimitNowMs(), MotionLimitPointing(), MotionLimit::MotionEligibility(in));
+    limiter.StartSession(MotionLimitPointing(), MotionLimit::MotionEligibility(in));
     pMount->SetMotionScale(MotionLimit::PixelScaleArcsec(in));
 }
 

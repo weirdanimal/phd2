@@ -87,7 +87,7 @@ Config MotionLimiter::GetConfig() const
     return m_config;
 }
 
-uint64_t MotionLimiter::StartSession(int64_t, const Pointing& start, const char *ineligibleReason)
+uint64_t MotionLimiter::StartSession(const Pointing& start, const char *ineligibleReason)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
 

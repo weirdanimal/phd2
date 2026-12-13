@@ -105,6 +105,32 @@ inline BacklashDecision BacklashRule(bool useBlc, bool compActive, int pulseWidt
     return d;
 }
 
+// Sky motion of a pulse in arc-seconds, west and south positive: duration times the calibrated
+// rate (pixels per ms) times the image scale (arc-seconds per pixel).
+inline MotionVec AxisMotion(AxisDir dir, int durationMs, double ratePxPerMs, double arcsecPerPx)
+{
+    MotionVec m;
+    const double arcsec = durationMs * ratePxPerMs * arcsecPerPx;
+    switch (dir)
+    {
+    case AxisDir::West:
+        m.west = arcsec;
+        break;
+    case AxisDir::East:
+        m.west = -arcsec;
+        break;
+    case AxisDir::South:
+        m.south = arcsec;
+        break;
+    case AxisDir::North:
+        m.south = -arcsec;
+        break;
+    case AxisDir::None:
+        break;
+    }
+    return m;
+}
+
 struct PreviewInputs
 {
     int raMs;
@@ -154,20 +180,9 @@ inline PulsePairPreview PreviewPulsePair(const PreviewInputs& in)
     const BacklashDecision blc = BacklashRule(in.useBlc, in.blcActive, in.blcPulseMs, in.yDistance, in.blcLastDir);
     p.decMs = DecPulsePolicy(in.decDir, in.decMs + blc.extraMs, true, in.permit, in.maxDecMs).durationMs;
 
-    const double raArcsec = p.raMs * in.raRatePxPerMs * in.arcsecPerPx;
-    if (in.raDir == AxisDir::West)
-        p.ra.west = raArcsec;
-    else if (in.raDir == AxisDir::East)
-        p.ra.west = -raArcsec;
-
+    p.ra = AxisMotion(in.raDir, p.raMs, in.raRatePxPerMs, in.arcsecPerPx);
     if (in.decCalibrated)
-    {
-        const double decArcsec = p.decMs * in.decRatePxPerMs * in.arcsecPerPx;
-        if (in.decDir == AxisDir::South)
-            p.dec.south = decArcsec;
-        else if (in.decDir == AxisDir::North)
-            p.dec.south = -decArcsec;
-    }
+        p.dec = AxisMotion(in.decDir, p.decMs, in.decRatePxPerMs, in.arcsecPerPx);
     return p;
 }
 

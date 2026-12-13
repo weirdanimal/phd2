@@ -313,6 +313,19 @@ TEST(PreviewPulsePair, OppositeNetWithRaCannotBeAcceptedWhenClippedPairExceeds)
     EXPECT_NEAR(7.0, p.ra.west, 1e-9);
     EXPECT_NEAR(-36.0, p.dec.south, 1e-9);
 
-    const EndpointCheck check = CheckPairEndpoints(Vec(17, 17), p.ra, p.dec, 25.0);
+    // RA-only ends at (24,17) = 29.4, Dec-only at (17,-19) = 25.5, both at (24,-19) = 30.6
+    const EndpointCheck check = CheckPairEndpoints(Vec(17, 17), p.ra, p.dec, 30.0);
     EXPECT_FALSE(check.within);
+    EXPECT_EQ(check.worst, Endpoint::Both);
+}
+
+TEST(AxisMotion, DurationTimesRateTimesScaleSignedByDirection)
+{
+    // 500 ms at 0.004 px/ms is 2 px, at 1.5 arc-sec/px is 3 arc-sec
+    EXPECT_EQ(Vec(3, 0), AxisMotion(AxisDir::West, 500, 0.004, 1.5));
+    EXPECT_EQ(Vec(-3, 0), AxisMotion(AxisDir::East, 500, 0.004, 1.5));
+    EXPECT_EQ(Vec(0, 3), AxisMotion(AxisDir::South, 500, 0.004, 1.5));
+    EXPECT_EQ(Vec(0, -3), AxisMotion(AxisDir::North, 500, 0.004, 1.5));
+    EXPECT_EQ(Vec(0, 0), AxisMotion(AxisDir::None, 500, 0.004, 1.5));
+    EXPECT_EQ(Vec(0, 0), AxisMotion(AxisDir::West, 0, 0.004, 1.5));
 }
