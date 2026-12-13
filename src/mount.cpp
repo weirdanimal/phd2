@@ -1114,7 +1114,16 @@ Mount::MOVE_RESULT Mount::MoveOffset(GuiderOffset *ofs, unsigned int moveOptions
 
         int requestedXAmount = ROUND(fabs(xDistance / m_xRate));
         MoveResultInfo xMoveResult;
-        bool motionCeilings = false;
+        MoveResultInfo yMoveResult;
+        int decCeiling = -1;
+
+        if (motionMove == MotionMove::Unrecorded && ofs->motion.ceilingsApply)
+        {
+            // While enforcing, an unchecked algorithm move may never become a live pulse: guide
+            // output can be enabled again between this check and the driver call.
+            xMoveResult.durationCeiling = 0;
+            decCeiling = 0;
+        }
 
         if (motionMove == MotionMove::Checked)
         {
@@ -1143,14 +1152,15 @@ Mount::MOVE_RESULT Mount::MoveOffset(GuiderOffset *ofs, unsigned int moveOptions
             }
             // while enforcing, the accepted pulses are caps: a setting changed since the preview
             // can shorten a pulse but never lengthen it
-            motionCeilings = ofs->motion.ceilingsApply;
-            if (motionCeilings)
+            if (ofs->motion.ceilingsApply)
+            {
                 xMoveResult.durationCeiling = ofs->motion.raMs;
+                decCeiling = ofs->motion.decMs;
+            }
         }
 
         result = MoveAxis(xDirection, requestedXAmount, moveOptions, &xMoveResult);
 
-        MoveResultInfo yMoveResult;
         if (result != MOVE_ERROR_SLEWING && result != MOVE_ERROR_AO_LIMIT_REACHED)
         {
             int requestedYAmount = ROUND(fabs(yDistance / m_cal.yRate));
@@ -1158,8 +1168,7 @@ Mount::MOVE_RESULT Mount::MoveOffset(GuiderOffset *ofs, unsigned int moveOptions
             if (m_backlashComp)
                 m_backlashComp->ApplyBacklashComp(moveOptions, yDistance, &requestedYAmount);
 
-            if (motionCeilings)
-                yMoveResult.durationCeiling = ofs->motion.decMs;
+            yMoveResult.durationCeiling = decCeiling;
 
             result = MoveAxis(yDirection, requestedYAmount, moveOptions, &yMoveResult);
         }

@@ -166,7 +166,13 @@ Decision MotionLimiter::Admit(uint64_t session, Decision proto)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     Decision d = Stamp(session, proto);
-    d.verdict = ShouldCancelLocked(session) ? Verdict::Cancel : Verdict::Unchecked;
+    if (ShouldCancelLocked(session))
+    {
+        d.verdict = Verdict::Cancel;
+        return d;
+    }
+    d.verdict = Verdict::Unchecked;
+    d.ceilingsApply = m_config.enabled && WasEligibleLocked(session);
     return d;
 }
 

@@ -50,7 +50,8 @@ struct Pointing
 enum class Verdict : int
 {
     // The move ran (or returned early) without a check: recovery, measurement, output off, zero
-    // dead-reckoning, an early error, or an ineligible session.
+    // dead-reckoning, an early error, or an ineligible session. Admit's verdict for every move it
+    // lets through.
     Unchecked,
     // Nothing was sent because the session is stale or the limiter is holding while enforcing.
     Cancel,
@@ -67,6 +68,8 @@ enum class Verdict : int
 struct Decision
 {
     Verdict verdict = Verdict::Unchecked;
+    // Send: the previewed pulses are caps for the live pulses. Admit: the limit is enforcing for
+    // the move's session, so an algorithm move that is not checked must send nothing.
     bool ceilingsApply = false;
     uint64_t session = 0;
     // The record generation when the move was authorised; 0 for a move never authorised
@@ -128,7 +131,8 @@ public:
     void ClearRecord();
 
     // Pre-algorithm guard. Cancel if the limit is enabled, the move's session was eligible and is
-    // not the active session, or if enforcing and held; else Unchecked.
+    // not the active session, or if enforcing and held; else Unchecked, with ceilingsApply set
+    // when the limit is enabled and the session eligible.
     Decision Admit(uint64_t session, Decision proto);
     // Final authorisation, atomic under one lock: Cancel on the same rule as Admit, Unchecked if
     // the session is not eligible, else the endpoint test: Send (ceilingsApply = enforcing),

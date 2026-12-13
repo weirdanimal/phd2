@@ -172,9 +172,10 @@ class Guider : public wxWindow
     bool m_maxAFStarEccentricityEnabled;
     double m_maxAFStarEccentricity;
     MotionLimit::Config m_motionLimitConfig;
-    // a hold that ended when guiding stopped, kept until the next guiding-stopped or guiding-started
-    // notification logs it
+    // a hold that ended when guiding stopped, kept until it is logged: at once, or when the last
+    // outstanding move completes
     MotionLimit::HoldSummary m_motionHoldSummary;
+    bool m_motionStopPointingDue; // the motion limit needs the pointing where guiding stopped
     int64_t m_motionDebugMs; // when the periodic motion-limit debug line was last written
     double m_maxStarHFD;
     bool m_userMultiStarMode;
@@ -306,10 +307,13 @@ public:
     static constexpr int kMotionLimitWindowMin = 20;
     static constexpr int kMotionLimitWindowMax = 600;
     static constexpr int kMotionLimitWindowDefault = 60;
-    // ends the primary mount's motion-limit session and keeps any hold summary for the guide log
+    // ends the primary mount's motion-limit session at once, with no driver I/O, and keeps any hold
+    // summary until it is logged
     void DeactivateMotionSession();
-    // returns the hold summary kept by DeactivateMotionSession and forgets it
-    MotionLimit::HoldSummary TakeMotionHoldSummary();
+    // reads the stop pointing once after a session that needs it has ended
+    void ReadMotionStopPointing();
+    // writes the hold summary kept by DeactivateMotionSession, if any, and forgets it
+    void LogMotionHoldEnded();
 
     bool IsMeasurementMode() const { return m_measurementMode; }
     void ClearDitherRecenter() { m_ditherRecenterRemaining.Invalidate(); }

@@ -511,6 +511,28 @@ TEST(MotionLimiter, OnlyAuthorisedMovesAreRecorded)
     EXPECT_NEAR(lim.Net(kT0 + 2000, 60000).west, 24.0, 1e-9);
 }
 
+// An algorithm move that is not checked (guide output off, measurement mode) must not be able to
+// send a pulse while the limit is enforcing.
+TEST(MotionLimiter, AdmitMarksMovesOfAnEnforcingSession)
+{
+    {
+        MotionLimiter lim;
+        const uint64_t s = StartEnabled(lim);
+        EXPECT_TRUE(lim.Admit(s, Proto(1)).ceilingsApply);
+    }
+    {
+        MotionLimiter lim;
+        const uint64_t s = StartEnabled(lim, false);
+        EXPECT_FALSE(lim.Admit(s, Proto(1)).ceilingsApply);
+    }
+    {
+        MotionLimiter lim;
+        lim.Configure(Cfg(true, 30, 60));
+        const uint64_t s = lim.StartSession(Ptg(10, 70), "AO configured");
+        EXPECT_FALSE(lim.Admit(s, Proto(1)).ceilingsApply);
+    }
+}
+
 TEST(MotionLimiter, NetBeyondTheLimitStillSendsAZeroOrCorrectivePair)
 {
     MotionLimiter lim;

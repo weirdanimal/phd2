@@ -184,6 +184,7 @@ Guider::Guider(wxWindow *parent, int xSize, int ySize)
     m_measurementMode = false;
     m_motionLimitConfig = MotionLimit::Config();
     m_motionHoldSummary = MotionLimit::HoldSummary();
+    m_motionStopPointingDue = false;
     m_motionDebugMs = 0;
     m_searchRegion = 0;
     m_pCurrentImage = new usImage(); // so we always have one
@@ -949,7 +950,7 @@ void Guider::SetState(GUIDER_STATE newState)
         Debug.Write(wxString::Format("Changing from state %s to %s\n", StateStr(m_state), StateStr(newState)));
 
         // Any change that leaves guiding ends the motion-limit session. StopGuiding has already
-        // ended it before requesting STATE_STOP.
+        // ended it before requesting STATE_STOP. The stop pointing, if needed, is read at the end.
         if (m_state == STATE_GUIDING && newState != STATE_GUIDING && newState != STATE_STOP)
             DeactivateMotionSession();
 
@@ -1079,6 +1080,8 @@ void Guider::SetState(GUIDER_STATE newState)
     {
         POSSIBLY_UNUSED(Msg);
     }
+
+    ReadMotionStopPointing();
 }
 
 void Guider::UpdateCurrentDistance(double distance, double distanceRA)
@@ -1959,15 +1962,34 @@ void Guider::DeactivateMotionSession()
     // Deactivate reports a hold only once; never replace a kept summary with an empty one
     if (held.wasHeld)
         m_motionHoldSummary = held;
-    // the pointing is read after deactivation because the read can be slow
-    limiter.SetStopPointing(MotionLimitPointing());
+
+    // Only an enforcing session needs the pointing where guiding stopped: the next start compares
+    // with it to spot a slew, and without it compares with this session's start. Reading it is
+    // driver I/O, so it is left until the stop is under way, and skipped with the setting off.
+    if (pMount->MotionLimitApplies() && limiter.GetConfig().enabled && limiter.SessionEligible())
+        m_motionStopPointingDue = true;
+
+    // Some exits from guiding (a reset, a deselected star) have no guiding-stopped notification
+    // unless a move is still outstanding, so with none outstanding the hold is logged now.
+    if (!pMount->IsBusy() && (!pSecondaryMount || !pSecondaryMount->IsBusy()))
+        LogMotionHoldEnded();
 }
 
-MotionLimit::HoldSummary Guider::TakeMotionHoldSummary()
+void Guider::ReadMotionStopPointing()
+{
+    if (!m_motionStopPointingDue)
+        return;
+    m_motionStopPointingDue = false;
+    if (pMount)
+        pMount->GetMotionLimiter().SetStopPointing(MotionLimitPointing());
+}
+
+void Guider::LogMotionHoldEnded()
 {
     MotionLimit::HoldSummary held = m_motionHoldSummary;
     m_motionHoldSummary = MotionLimit::HoldSummary();
-    return held;
+    if (held.wasHeld)
+        GuideLog.NotifyMotionLimit(wxString::Format(" hold ended (guiding stopped) after %d frames", held.heldFrames));
 }
 
 void Guider::ReportMotionLimitFrame(long frameNumber)
