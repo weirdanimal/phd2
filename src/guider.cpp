@@ -1871,7 +1871,8 @@ EXPOSED_STATE Guider::GetExposedState()
             break;
 
         case STATE_GUIDING:
-            if (guider->IsLocked())
+            // a motion-limit hold is a lost lock, even if the primary star was found again since
+            if (guider->IsLocked() && !MotionLimitHeld())
                 rval = EXPOSED_STATE_GUIDING_LOCKED;
             else
                 rval = EXPOSED_STATE_GUIDING_LOST;

@@ -47,6 +47,7 @@ HoldSummary MotionLimiter::ReleaseHoldLocked()
     HoldSummary s;
     s.wasHeld = m_held;
     s.heldFrames = m_heldFrames;
+    s.session = m_lastSessionId;
     m_held = false;
     m_heldFrames = 0;
     return s;
@@ -62,6 +63,7 @@ Decision MotionLimiter::Stamp(uint64_t session, Decision d) const
 {
     d.session = session;
     d.recordEpoch = m_recordEpoch;
+    d.algorithmsConsumed = false;
     d.limitArcsec = m_config.limitArcsec;
     d.windowSec = m_config.windowSec;
     d.ceilingsApply = false;

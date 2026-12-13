@@ -312,7 +312,12 @@ void MyFrame::HandleSockServerInput(wxSocketBase *sock)
             sock->Read(&y, 2);
             sock->Discard(); // Clean out anything else
 
-            if (!pFrame->pGuider->SetLockPosToStarAtPosition(PHD_Point(x, y)))
+            if (MotionLimitHeld())
+            {
+                // finding the star again would report guiding as locked while the hold continues
+                Debug.AddLine("processing socket request SETLOCKPOSITION refused: motion limit hold");
+            }
+            else if (!pFrame->pGuider->SetLockPosToStarAtPosition(PHD_Point(x, y)))
             {
                 Debug.Write(wxString::Format("processing socket request SETLOCKPOSITION for (%d, %d) succeeded\n", x, y));
                 pFrame->StatusMsg(wxString::Format(_("Lock set to %d,%d"), x, y));

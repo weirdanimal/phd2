@@ -1139,7 +1139,9 @@ Mount::MOVE_RESULT Mount::MoveOffset(GuiderOffset *ofs, unsigned int moveOptions
 
             if (ofs->motion.verdict == MotionLimit::Verdict::Cancel)
             {
-                // the session ended while the guide algorithms ran
+                // the session ended while the guide algorithms ran; they consumed a result that is
+                // never sent
+                ofs->motion.algorithmsConsumed = true;
                 Debug.Write("MotionLimit: move cancelled after the guide algorithms\n");
                 return result;
             }
@@ -2039,15 +2041,24 @@ bool Mount::Disconnect()
     MotionLimit::HoldSummary held = m_motionLimiter.Disconnect();
     if (held.wasHeld)
     {
-        // an INDI mount can disconnect on its client thread; the guide log and the guider belong to
-        // the main thread
-        const int heldFrames = held.heldFrames;
+        // An INDI mount can disconnect on its client thread; the guide log and the guider belong to
+        // the main thread. By the time this runs a newer session may have started, or this mount may
+        // have been replaced; the release then belongs to nothing current and is left alone.
+        const MotionLimit::MotionLimiter *limiter = &m_motionLimiter;
         PhdApp::ExecInMainThread(
-            [heldFrames]()
+            [held, limiter]()
             {
-                GuideLog.NotifyMotionLimit(wxString::Format(" hold ended (mount disconnected) after %d frames", heldFrames));
+                if (!pMount || &pMount->GetMotionLimiter() != limiter ||
+                    pMount->GetMotionLimiter().CurrentSession() != held.session)
+                    return;
+                GuideLog.NotifyMotionLimit(
+                    wxString::Format(" hold ended (mount disconnected) after %d frames", held.heldFrames));
                 if (pFrame && pFrame->pGuider)
+                {
+                    // the lock position did not shift while held; restart the shift from where it is now
+                    pFrame->pGuider->RebaseLockShiftClock();
                     pFrame->pGuider->ClearDitherRecenter();
+                }
             });
     }
 

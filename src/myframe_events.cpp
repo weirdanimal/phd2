@@ -639,7 +639,12 @@ void MyFrame::OnMoveComplete(wxThreadEvent& event_)
         {
             if (tripTaken)
                 PhdController::OnMotionLimitTrip();
-            PhdController::OnMoveDecided(event.motion.moveSeq, event.motion.verdict == MotionLimit::Verdict::Withhold);
+            MotionLimit::MoveOutcome outcome = MotionLimit::MoveOutcome::Completed;
+            if (event.motion.verdict == MotionLimit::Verdict::Withhold)
+                outcome = MotionLimit::MoveOutcome::Withheld;
+            else if (event.motion.verdict == MotionLimit::Verdict::Cancel)
+                outcome = MotionLimit::MoveOutcome::Cancelled;
+            PhdController::OnMoveDecided(event.motion.moveSeq, outcome);
         }
 
         mount->LogGuideStepInfo();

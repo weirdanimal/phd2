@@ -533,6 +533,31 @@ TEST(MotionLimiter, AdmitMarksMovesOfAnEnforcingSession)
     }
 }
 
+TEST(MotionLimiter, HoldSummaryNamesItsSession)
+{
+    {
+        MotionLimiter lim;
+        const uint64_t s = StartEnabled(lim);
+        RecordNet24(lim, s);
+        ASSERT_EQ(TripCheck(lim, s).verdict, Verdict::Withhold);
+        EXPECT_EQ(lim.Disconnect().session, s);
+    }
+    {
+        MotionLimiter lim;
+        const uint64_t s = StartEnabled(lim);
+        RecordNet24(lim, s);
+        ASSERT_EQ(TripCheck(lim, s).verdict, Verdict::Withhold);
+        EXPECT_EQ(lim.Deactivate().session, s);
+    }
+    {
+        MotionLimiter lim;
+        const uint64_t s = StartEnabled(lim);
+        RecordNet24(lim, s);
+        ASSERT_EQ(TripCheck(lim, s).verdict, Verdict::Withhold);
+        EXPECT_EQ(lim.Configure(Cfg(false, 30, 60)).releasedHold.session, s);
+    }
+}
+
 TEST(MotionLimiter, NetBeyondTheLimitStillSendsAZeroOrCorrectivePair)
 {
     MotionLimiter lim;

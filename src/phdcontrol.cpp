@@ -33,7 +33,6 @@
  */
 
 #include "phd.h"
-#include "settle_gate.h"
 
 enum State
 {
@@ -341,12 +340,12 @@ static bool DeferSuccessToOutstandingMove()
     return true;
 }
 
-void PhdController::OnMoveDecided(uint64_t moveSeq, bool withheld)
+void PhdController::OnMoveDecided(uint64_t moveSeq, MotionLimit::MoveOutcome outcome)
 {
     if (ctrl.state != STATE_SETTLE_WAIT)
         return;
 
-    MotionLimit::GateAction action = ctrl.gate.OnMoveDecided(moveSeq, withheld);
+    MotionLimit::GateAction action = ctrl.gate.OnMoveDecided(moveSeq, outcome);
 
     // ordinary completions never re-run the controller
     if (action == MotionLimit::GateAction::None)
@@ -358,6 +357,12 @@ void PhdController::OnMoveDecided(uint64_t moveSeq, bool withheld)
                                      static_cast<unsigned long long>(moveSeq)));
         ctrl.succeeded = true;
         SETSTATE(STATE_FINISH);
+    }
+    else if (action == MotionLimit::GateAction::FailCancelled && !MotionLimitHeld())
+    {
+        // the move was dropped because guiding stopped before it ran; this is the reason PHD2
+        // gives for any settle that guiding stopped under
+        do_fail(_T("Guiding stopped"));
     }
     else
     {

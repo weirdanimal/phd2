@@ -71,6 +71,8 @@ struct Decision
     // Send: the previewed pulses are caps for the live pulses. Admit: the limit is enforcing for
     // the move's session, so an algorithm move that is not checked must send nothing.
     bool ceilingsApply = false;
+    // A Cancel decided after the guide algorithms had already consumed the frame's measurement
+    bool algorithmsConsumed = false;
     uint64_t session = 0;
     // The record generation when the move was authorised; 0 for a move never authorised
     uint64_t recordEpoch = 0;
@@ -94,6 +96,7 @@ struct HoldSummary
 {
     bool wasHeld = false;
     int heldFrames = 0;
+    uint64_t session = 0; // the session whose hold this was
 };
 
 struct ConfigChange

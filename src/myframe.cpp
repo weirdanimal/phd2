@@ -1702,7 +1702,9 @@ void MyFrame::OnRequestMountMove(wxCommandEvent& evt)
 
 void MyFrame::OnStatusBarTimerEvent(wxTimerEvent& evt)
 {
-    if (pGuider->IsGuiding())
+    if (pGuider->IsGuiding() && MotionLimitHeld())
+        m_statusbar->StatusMsg(_("Star lost - motion limit"));
+    else if (pGuider->IsGuiding())
         m_statusbar->StatusMsg(_("Guiding"));
     else if (CaptureActive)
         m_statusbar->StatusMsg(_("Looping"));
@@ -2378,6 +2380,15 @@ bool MyFrame::DeliverMotionDecision(Mount *mount, const MotionLimit::Decision& d
         return false;
     }
 
+    if (d.verdict == MotionLimit::Verdict::Cancel && d.algorithmsConsumed)
+    {
+        // The session ended after the algorithms consumed this frame, so they hold a correction
+        // that was never sent. A completion from an earlier session must not disturb a newer one.
+        if (d.session == limiter.CurrentSession())
+            mount->ResetGuideAlgorithms();
+        return false;
+    }
+
     if (d.verdict != MotionLimit::Verdict::Withhold)
         return false;
 
@@ -2388,9 +2399,9 @@ bool MyFrame::DeliverMotionDecision(Mount *mount, const MotionLimit::Decision& d
 
     if (!limiter.TakePendingTrip(d.session, d.moveSeq))
     {
-        // the setting was turned off or the mount disconnected; the release already cleared the
-        // recentre and rebased the lock shift
-        GuideLog.NotifyMotionLimit(wxString::Format(" trip discarded (limit disabled), frame %ld", d.frameNumber));
+        // the setting was turned off, the mount disconnected or a new session started; the release
+        // already cleared the recentre and rebased the lock shift
+        GuideLog.NotifyMotionLimit(wxString::Format(" trip discarded (limit released), frame %ld", d.frameNumber));
         return false;
     }
 
