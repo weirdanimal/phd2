@@ -39,6 +39,8 @@
 #include "gaussian_process_guider.h"
 
 #include <wx/tokenzr.h>
+#include <chrono>
+#include <cmath>
 #include <cstdarg>
 
 enum
@@ -862,6 +864,8 @@ Mount::Mount()
     m_lastStep.mount = this;
     m_lastStep.frameNumber = -1; // invalidate
 
+    m_motionScale = 0.0;
+
     ClearCalibration();
 
 #ifdef TEST_TRANSFORMS
@@ -1537,6 +1541,8 @@ bool Mount::IsCalibrated() const
 void Mount::ClearCalibration()
 {
     m_calibrated = false;
+    // recorded motion was measured against the old calibration
+    m_motionLimiter.ClearRecord();
     if (pFrame)
         pFrame->UpdateStatusBarCalibrationStatus();
 }
@@ -1573,6 +1579,8 @@ void Mount::SetCalibration(const Calibration& cal)
                                    degrees(m_cal.xAngle), degrees(m_yAngleError)));
 
     m_calibrated = true;
+    // recorded motion was measured against the old calibration
+    m_motionLimiter.ClearRecord();
 
     if (pFrame)
         pFrame->UpdateStatusBarCalibrationStatus();
@@ -1663,6 +1671,40 @@ inline static GuideParity guide_parity(int val)
     default:
         return GUIDE_PARITY_UNKNOWN;
     }
+}
+
+bool Mount::MotionLimitApplies() const
+{
+    return this == pMount && pSecondaryMount == nullptr && !IsStepGuider();
+}
+
+void Mount::ResetGuideAlgorithms()
+{
+    if (m_pXGuideAlgorithm)
+        m_pXGuideAlgorithm->reset();
+    if (m_pYGuideAlgorithm)
+        m_pYGuideAlgorithm->reset();
+}
+
+int64_t MotionLimitNowMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+MotionLimit::Pointing MotionLimitPointing()
+{
+    MotionLimit::Pointing p;
+    if (pPointingSource && pPointingSource->IsConnected() && pPointingSource->CanReportPosition())
+    {
+        double ra, dec, lst;
+        if (!pPointingSource->GetCoordinates(&ra, &dec, &lst) && std::isfinite(ra) && std::isfinite(dec))
+        {
+            p.valid = true;
+            p.raHours = ra;
+            p.decDeg = dec;
+        }
+    }
+    return p;
 }
 
 void Mount::NotifyGuidingStarted()
@@ -1863,6 +1905,14 @@ bool Mount::Connect()
 bool Mount::Disconnect()
 {
     m_connected = false;
+
+    MotionLimit::HoldSummary held = m_motionLimiter.Disconnect();
+    if (held.wasHeld)
+    {
+        GuideLog.NotifyMotionLimit(wxString::Format(" hold ended (mount disconnected) after %d frames", held.heldFrames));
+        if (pFrame && pFrame->pGuider)
+            pFrame->pGuider->ClearDitherRecenter();
+    }
 
     if (pFrame)
         pFrame->UpdateStatusBarCalibrationStatus();

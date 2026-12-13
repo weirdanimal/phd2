@@ -1342,9 +1342,23 @@ wxString GuiderMultiStar::GetSettingsSummary() const
         s += _T("disabled");
 
     if (m_multiStarMode)
-        s += wxString::Format(_T(", Multi-star mode, list size = %d\n "), m_guideStars.size());
+        s += wxString::Format(_T(", Multi-star mode, list size = %d"), m_guideStars.size());
     else
-        s += ", Single-star mode\n";
+        s += ", Single-star mode";
+
+    MotionLimit::Config motionLimit = GetMotionLimitConfig();
+    if (motionLimit.enabled)
+        s += wxString::Format(_T(", Motion limit = %.1f arc-sec / %d s"), motionLimit.limitArcsec, motionLimit.windowSec);
+    else
+        s += _T(", Motion limit = disabled");
+    if (IsGuiding() && pMount && !pMount->GetMotionLimiter().SessionEligible())
+    {
+        std::string reason = pMount->GetMotionLimiter().IneligibleReason();
+        if (!reason.empty())
+            s += _T(" (inactive: ") + wxString(reason.c_str()) + _T(")");
+    }
+
+    s += m_multiStarMode ? _T("\n ") : _T("\n");
     return s;
 }
 

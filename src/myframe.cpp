@@ -1906,6 +1906,10 @@ bool MyFrame::StopCapturing()
 
         if (m_exposurePending)
         {
+            // StopGuiding is deferred until the pending exposure completes; end the motion-limit
+            // session now so that guiding stops as soon as the stop is accepted
+            if (pGuider->IsGuiding())
+                pGuider->DeactivateMotionSession();
             m_pPrimaryWorkerThread->RequestStop();
             finished = false;
         }
@@ -2261,6 +2265,43 @@ bool MyFrame::SetDitherRaOnly(bool ditherRaOnly)
     return bError;
 }
 
+void MyFrame::StartMotionSession()
+{
+    if (!pMount)
+        return;
+
+    MotionLimit::MotionLimiter& limiter = pMount->GetMotionLimiter();
+    limiter.Configure(pGuider->GetMotionLimitConfig());
+
+    if (!pMount->MotionLimitApplies())
+    {
+        // the session is ineligible, so it never records, checks or cancels; it lets the guide-log
+        // header say why the limit is inactive
+        limiter.StartSession(MotionLimitNowMs(), MotionLimit::Pointing(), "AO configured");
+        return;
+    }
+
+    MotionLimit::EligibilityInputs in;
+    in.isPrimaryScope = true;
+    in.aoConfigured = false;
+    in.raCalibrated = pMount->IsCalibrated();
+    in.raRatePxPerMs = pMount->xRate();
+    in.cameraPresent = pCamera != nullptr;
+    in.pixelSizeUm = pCamera ? pCamera->GetCameraPixelSize() : 0.0;
+    in.focalLengthMm = m_focalLength;
+    in.binning = pCamera ? pCamera->GetBinning() : 0;
+
+    limiter.StartSession(MotionLimitNowMs(), MotionLimitPointing(), MotionLimit::MotionEligibility(in));
+    pMount->SetMotionScale(MotionLimit::PixelScaleArcsec(in));
+}
+
+void MyFrame::LogMotionHoldEnded()
+{
+    MotionLimit::HoldSummary held = pGuider->TakeMotionHoldSummary();
+    if (held.wasHeld)
+        GuideLog.NotifyMotionLimit(wxString::Format(" hold ended (guiding stopped) after %d frames", held.heldFrames));
+}
+
 void MyFrame::NotifyGuidingStarted()
 {
     StatusMsg(_("Guiding"));
@@ -2273,6 +2314,11 @@ void MyFrame::NotifyGuidingStarted()
         pMount->NotifyGuidingStarted();
     if (pSecondaryMount)
         pSecondaryMount->NotifyGuidingStarted();
+
+    // a hold that ended on a path without a guiding-stopped notification is logged before the new
+    // guiding section starts
+    LogMotionHoldEnded();
+    StartMotionSession();
 
     GuideLog.GuidingStarted();
     EvtServer.NotifyGuidingStarted();
@@ -2287,6 +2333,8 @@ void MyFrame::NotifyGuidingStopped()
         pMount->NotifyGuidingStopped();
     if (pSecondaryMount)
         pSecondaryMount->NotifyGuidingStopped();
+
+    LogMotionHoldEnded();
 
     EvtServer.NotifyGuidingStopped();
     GuideLog.GuidingStopped();

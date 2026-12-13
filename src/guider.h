@@ -40,6 +40,8 @@
 #ifndef GUIDER_H_INCLUDED
 #define GUIDER_H_INCLUDED
 
+#include "motion_limiter.h"
+
 enum GUIDER_STATE
 {
     STATE_UNINITIALIZED = 0,
@@ -167,6 +169,10 @@ class Guider : public wxWindow
     double m_minAFStarSNR;
     bool m_maxAFStarEccentricityEnabled;
     double m_maxAFStarEccentricity;
+    MotionLimit::Config m_motionLimitConfig;
+    // a hold that ended when guiding stopped, kept until the next guiding-stopped or guiding-started
+    // notification logs it
+    MotionLimit::HoldSummary m_motionHoldSummary;
     double m_maxStarHFD;
     bool m_userMultiStarMode;
     unsigned int m_autoSelDownsample; // downsample factor for star auto-selection, 0=Auto
@@ -287,6 +293,25 @@ public:
     static double GetAFMaxStarEccentricityMin() { return 0.5; }
     static double GetAFMaxStarEccentricityMax() { return 0.95; }
     static double GetAFMaxStarEccentricityDefault() { return 0.8; }
+
+    // optional limit on the net mount motion guiding may command over a time window
+    void SetMotionLimitConfig(const MotionLimit::Config& cfg);
+    MotionLimit::Config GetMotionLimitConfig() const { return m_motionLimitConfig; }
+    static constexpr double kMotionLimitArcsecMin = 10;
+    static constexpr double kMotionLimitArcsecMax = 300;
+    static constexpr double kMotionLimitArcsecDefault = 30;
+    static constexpr int kMotionLimitWindowMin = 20;
+    static constexpr int kMotionLimitWindowMax = 600;
+    static constexpr int kMotionLimitWindowDefault = 60;
+    // ends the primary mount's motion-limit session and keeps any hold summary for the guide log
+    void DeactivateMotionSession();
+    // returns the hold summary kept by DeactivateMotionSession and forgets it
+    MotionLimit::HoldSummary TakeMotionHoldSummary();
+
+    bool IsMeasurementMode() const { return m_measurementMode; }
+    void ClearDitherRecenter() { m_ditherRecenterRemaining.Invalidate(); }
+    // restarts the lock-position shift from where the lock position is now
+    void RebaseLockShiftClock() { m_lockPosition.BeginShift(); }
 
     void SetAutoSelDownsample(unsigned int val);
     unsigned int GetAutoSelDownsample() const;

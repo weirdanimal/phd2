@@ -630,6 +630,15 @@ void GuidingLog::NotifySettlingStateChange(const wxString& msg)
     Flush();
 }
 
+// detail starts with its own separator, for example ", frame 12, ..." or " hold ended ..."
+void GuidingLog::NotifyMotionLimit(const wxString& detail)
+{
+    if (!m_enabled)
+        return;
+    m_file.Write("INFO: MOTION LIMIT" + detail + "\n");
+    Flush();
+}
+
 void GuidingLog::NotifyGACompleted()
 {
     if (!m_enabled)

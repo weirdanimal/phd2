@@ -504,6 +504,10 @@ private:
 
     std::vector<time_t> m_cameraReconnectAttempts; // for rate-limiting camera reconnect attempts
 
+    // begins the primary mount's motion-limit session when guiding starts
+    void StartMotionSession();
+    // writes the hold summary that the guider kept when guiding stopped, if any
+    void LogMotionHoldEnded();
     bool StartWorkerThread(WorkerThread *& pWorkerThread);
     bool StopWorkerThread(WorkerThread *& pWorkerThread);
     void OnStatusMsg(wxThreadEvent& event);

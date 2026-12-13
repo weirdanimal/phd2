@@ -38,6 +38,8 @@
 #include "staticpa_tool.h"
 #include "guiding_assistant.h"
 
+#include <cmath>
+
 // un-comment to log star deflections to a file
 // #define CAPTURE_DEFLECTIONS
 
@@ -180,6 +182,8 @@ Guider::Guider(wxWindow *parent, int xSize, int ySize)
     m_ignoreLostStarLooping = false;
     m_forceFullFrame = false;
     m_measurementMode = false;
+    m_motionLimitConfig = MotionLimit::Config();
+    m_motionHoldSummary = MotionLimit::HoldSummary();
     m_searchRegion = 0;
     m_pCurrentImage = new usImage(); // so we always have one
 
@@ -239,6 +243,12 @@ void Guider::LoadProfileSettings()
 
     SetAFMaxStarEccentricityEnabled(pConfig->Profile.GetBoolean("/guider/StarMaxEccentricityEnabled", false));
     SetAFMaxStarEccentricity(pConfig->Profile.GetDouble("/guider/StarMaxEccentricity", GetAFMaxStarEccentricityDefault()));
+
+    MotionLimit::Config motionLimit;
+    motionLimit.enabled = pConfig->Profile.GetBoolean("/guider/MotionLimitEnabled", false);
+    motionLimit.limitArcsec = pConfig->Profile.GetDouble("/guider/MotionLimitArcsec", kMotionLimitArcsecDefault);
+    motionLimit.windowSec = pConfig->Profile.GetInt("/guider/MotionLimitWindowSec", kMotionLimitWindowDefault);
+    SetMotionLimitConfig(motionLimit);
 
     unsigned int autoSelDownsample = wxMax(0, pConfig->Profile.GetInt("/guider/AutoSelDownsample", 0));
     SetAutoSelDownsample(autoSelDownsample);
@@ -937,6 +947,11 @@ void Guider::SetState(GUIDER_STATE newState)
     {
         Debug.Write(wxString::Format("Changing from state %s to %s\n", StateStr(m_state), StateStr(newState)));
 
+        // Any change that leaves guiding ends the motion-limit session. StopGuiding has already
+        // ended it before requesting STATE_STOP.
+        if (m_state == STATE_GUIDING && newState != STATE_GUIDING && newState != STATE_STOP)
+            DeactivateMotionSession();
+
         if (newState == STATE_STOP)
         {
             // we are going to stop looping exposures.  We should put
@@ -1151,6 +1166,11 @@ void Guider::StartGuiding()
 
 void Guider::StopGuiding()
 {
+    // End the motion-limit session at once, before the guiding-stopped notification below, which
+    // may run right here when no guide step is outstanding and logs any hold that ended.
+    if (m_state == STATE_GUIDING)
+        DeactivateMotionSession();
+
     // first, send a notification that we stopped
     switch (m_state)
     {
@@ -1863,6 +1883,65 @@ void Guider::SetAFMaxStarEccentricity(double val)
     Debug.Write(wxString::Format("Setting StarMaxEccentricity = %.2f\n", val));
     pConfig->Profile.SetDouble("/guider/StarMaxEccentricity", val);
     m_maxAFStarEccentricity = val;
+}
+
+constexpr double Guider::kMotionLimitArcsecMin;
+constexpr double Guider::kMotionLimitArcsecMax;
+constexpr double Guider::kMotionLimitArcsecDefault;
+constexpr int Guider::kMotionLimitWindowMin;
+constexpr int Guider::kMotionLimitWindowMax;
+constexpr int Guider::kMotionLimitWindowDefault;
+
+// Optional limit on the net mount motion that guiding may command within a time window
+void Guider::SetMotionLimitConfig(const MotionLimit::Config& cfg)
+{
+    MotionLimit::Config c = cfg;
+    if (!std::isfinite(c.limitArcsec))
+        c.limitArcsec = kMotionLimitArcsecDefault;
+    c.limitArcsec = wxMin(wxMax(c.limitArcsec, kMotionLimitArcsecMin), kMotionLimitArcsecMax);
+    c.windowSec = wxMin(wxMax(c.windowSec, kMotionLimitWindowMin), kMotionLimitWindowMax);
+
+    Debug.Write(wxString::Format("Setting MotionLimitEnabled = %d\n", c.enabled));
+    Debug.Write(wxString::Format("Setting MotionLimitArcsec = %.1f\n", c.limitArcsec));
+    Debug.Write(wxString::Format("Setting MotionLimitWindowSec = %d\n", c.windowSec));
+    pConfig->Profile.SetBoolean("/guider/MotionLimitEnabled", c.enabled);
+    pConfig->Profile.SetDouble("/guider/MotionLimitArcsec", c.limitArcsec);
+    pConfig->Profile.SetInt("/guider/MotionLimitWindowSec", c.windowSec);
+    m_motionLimitConfig = c;
+
+    if (pMount)
+    {
+        MotionLimit::ConfigChange change = pMount->GetMotionLimiter().Configure(c);
+        if (change.releasedHold.wasHeld)
+        {
+            GuideLog.NotifyMotionLimit(
+                wxString::Format(" hold ended (setting turned off) after %d frames", change.releasedHold.heldFrames));
+            // the lock position did not shift while held; restart the shift from where it is now
+            RebaseLockShiftClock();
+            ClearDitherRecenter();
+        }
+    }
+}
+
+void Guider::DeactivateMotionSession()
+{
+    if (!pMount)
+        return;
+
+    MotionLimit::MotionLimiter& limiter = pMount->GetMotionLimiter();
+    MotionLimit::HoldSummary held = limiter.Deactivate();
+    // Deactivate reports a hold only once; never replace a kept summary with an empty one
+    if (held.wasHeld)
+        m_motionHoldSummary = held;
+    // the pointing is read after deactivation because the read can be slow
+    limiter.SetStopPointing(MotionLimitPointing());
+}
+
+MotionLimit::HoldSummary Guider::TakeMotionHoldSummary()
+{
+    MotionLimit::HoldSummary held = m_motionHoldSummary;
+    m_motionHoldSummary = MotionLimit::HoldSummary();
+    return held;
 }
 
 // Maximum star HFD
