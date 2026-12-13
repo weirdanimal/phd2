@@ -144,6 +144,9 @@ generate_doc_targets(
 # PEC Guider, Max Planck Institute for Intelligent Systems, Tuebingen, Germany.
 add_subdirectory(contributions/MPI_IS_gaussian_process tmp_gaussian_process)
 
+# Unit tests for the pure (wx-free) parts of PHD2
+add_subdirectory(tests)
+
 
 
 #################################################################################
