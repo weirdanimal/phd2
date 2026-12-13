@@ -981,7 +981,7 @@ void Mount::LogGuideStepInfo()
 
 static bool DecRateUsable(double rate)
 {
-    return std::isfinite(rate) && rate > 0.0 && rate != CALIBRATION_RATE_UNCALIBRATED;
+    return MotionLimit::CalibratedRateUsable(rate, CALIBRATION_RATE_UNCALIBRATED);
 }
 
 // Sky motion of a pulse in arc-seconds, west and south positive
@@ -1169,7 +1169,7 @@ Mount::MOVE_RESULT Mount::MoveOffset(GuiderOffset *ofs, unsigned int moveOptions
             // what was commanded, including backlash pulses and clipping; a failed pulse moved 0
             const double scale = GetMotionScale();
             const double decRate = DecRateUsable(m_cal.yRate) ? m_cal.yRate : 0.0;
-            m_motionLimiter.Record(MotionLimitNowMs(), motionSession,
+            m_motionLimiter.Record(ofs->motion, MotionLimitNowMs(),
                                    PulseMotion(xDirection, xMoveResult.amountMoved, m_xRate, scale) +
                                        PulseMotion(yDirection, yMoveResult.amountMoved, decRate, scale));
         }

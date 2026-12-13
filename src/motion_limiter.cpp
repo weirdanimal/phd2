@@ -52,9 +52,16 @@ HoldSummary MotionLimiter::ReleaseHoldLocked()
     return s;
 }
 
+void MotionLimiter::ClearRecordLocked()
+{
+    m_record.Clear();
+    ++m_recordEpoch;
+}
+
 Decision MotionLimiter::Stamp(uint64_t session, Decision d) const
 {
     d.session = session;
+    d.recordEpoch = m_recordEpoch;
     d.limitArcsec = m_config.limitArcsec;
     d.windowSec = m_config.windowSec;
     d.ceilingsApply = false;
@@ -94,7 +101,7 @@ uint64_t MotionLimiter::StartSession(const Pointing& start, const char *ineligib
     if (UsablePointing(m_stopPointing) && UsablePointing(start) &&
         SkySeparationDeg(m_stopPointing.raHours, m_stopPointing.decDeg, start.raHours, start.decDeg) > kSlewResetDeg)
     {
-        m_record.Clear();
+        ClearRecordLocked();
     }
 
     m_previousSessionId = m_lastSessionId;
@@ -143,7 +150,7 @@ HoldSummary MotionLimiter::Disconnect()
         m_active = false;
         s = ReleaseHoldLocked();
     }
-    m_record.Clear();
+    ClearRecordLocked();
     m_tripPending = false;
     m_stopPointing = Pointing();
     return s;
@@ -152,7 +159,7 @@ HoldSummary MotionLimiter::Disconnect()
 void MotionLimiter::ClearRecord()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_record.Clear();
+    ClearRecordLocked();
 }
 
 Decision MotionLimiter::Admit(uint64_t session, Decision proto)
@@ -205,11 +212,14 @@ Decision MotionLimiter::Check(int64_t tMs, uint64_t session, MotionVec ra, Motio
     return d;
 }
 
-void MotionLimiter::Record(int64_t tMs, uint64_t session, MotionVec m)
+void MotionLimiter::Record(const Decision& authorised, int64_t tMs, MotionVec m)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (IsActiveSessionLocked(session) && m_eligible)
-        m_record.Add(tMs, m);
+    if (authorised.verdict == Verdict::Cancel || authorised.verdict == Verdict::Withhold)
+        return;
+    if (authorised.recordEpoch != m_recordEpoch || !WasEligibleLocked(authorised.session))
+        return;
+    m_record.Add(tMs, m);
 }
 
 bool MotionLimiter::TakePendingTrip(uint64_t session, uint64_t moveSeq)

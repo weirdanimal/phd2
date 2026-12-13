@@ -49,6 +49,12 @@ HoldSummary Hold(bool wasHeld, int heldFrames)
     return h;
 }
 
+// Records motion the way a recovery move does: authorised by Admit, never checked.
+void Commit(MotionLimiter& lim, int64_t tMs, uint64_t s, MotionVec m)
+{
+    lim.Record(lim.Admit(s, Proto(0)), tMs, m);
+}
+
 // Enabled with the default 30 arc-second / 60 s limit and an eligible active session.
 uint64_t StartEnabled(MotionLimiter& lim, bool enabled = true)
 {
@@ -59,7 +65,7 @@ uint64_t StartEnabled(MotionLimiter& lim, bool enabled = true)
 // Records 24 arc-seconds west, so a 7.2 arc-second RA half projects to 31.2.
 void RecordNet24(MotionLimiter& lim, uint64_t s)
 {
-    lim.Record(kT0, s, Vec(24, 0));
+    Commit(lim, kT0, s, Vec(24, 0));
 }
 
 Decision TripCheck(MotionLimiter& lim, uint64_t s, uint64_t moveSeq = 1)
@@ -75,7 +81,7 @@ TEST(MotionLimiter, NoSessionEverStartedPassesEverythingThrough)
     EXPECT_EQ(lim.CurrentSession(), 0u);
     EXPECT_EQ(lim.Admit(0, Proto(1)).verdict, Verdict::Unchecked);
     EXPECT_EQ(lim.Check(kT0, 0, Vec(1000, 0), Vec(0, 0), Proto(1)).verdict, Verdict::Unchecked);
-    lim.Record(kT0, 0, Vec(500, 0));
+    Commit(lim, kT0, 0, Vec(500, 0));
     EXPECT_TRUE(lim.Net(kT0, 60000) == Vec(0, 0));
     EXPECT_FALSE(lim.IsHeld());
 }
@@ -253,8 +259,9 @@ TEST(MotionLimiter, DeactivationBetweenAdmitAndCheckCancels)
     EXPECT_EQ(lim.Admit(s, Proto(1)).verdict, Verdict::Unchecked);
     lim.Deactivate();
     // Even a move that would break the limit is cancelled, not withheld, and holds nothing.
-    EXPECT_EQ(lim.Check(kT0 + 1000, s, Vec(500, 0), Vec(0, 0), Proto(1)).verdict, Verdict::Cancel);
-    lim.Record(kT0 + 1000, s, Vec(500, 0));
+    const Decision c = lim.Check(kT0 + 1000, s, Vec(500, 0), Vec(0, 0), Proto(1));
+    EXPECT_EQ(c.verdict, Verdict::Cancel);
+    lim.Record(c, kT0 + 1000, Vec(500, 0));
     EXPECT_TRUE(lim.Net(kT0 + 1000, 60000) == Vec(0, 0));
     EXPECT_FALSE(lim.IsHeld());
     EXPECT_FALSE(lim.TakePendingTrip(s, 1));
@@ -383,7 +390,7 @@ TEST(MotionLimiter, IneligibleSessionSendsAndRecordsNothing)
     EXPECT_FALSE(lim.SessionEligible());
     EXPECT_EQ(lim.IneligibleReason(), "AO configured");
     EXPECT_EQ(lim.Admit(s, Proto(1)).verdict, Verdict::Unchecked);
-    lim.Record(kT0, s, Vec(24, 0));
+    Commit(lim, kT0, s, Vec(24, 0));
     EXPECT_TRUE(lim.Net(kT0, 60000) == Vec(0, 0));
     const Decision d = lim.Check(kT0 + 1000, s, Vec(500, 0), Vec(0, 0), Proto(1));
     EXPECT_EQ(d.verdict, Verdict::Unchecked);
@@ -418,14 +425,101 @@ TEST(MotionLimiter, DecisionCarriesConfigAndSession)
     EXPECT_EQ(d.raDir, AxisDir::West);
 }
 
-TEST(MotionLimiter, RecordIgnoresSessionsThatAreNotTheActiveOne)
+// A pulse already sent when guiding stops still moved the mount, so it counts against the next
+// session on the same field.
+TEST(MotionLimiter, MoveAuthorisedBeforeAStopIsRecordedAfterIt)
 {
     MotionLimiter lim;
     const uint64_t s = StartEnabled(lim);
-    lim.Record(kT0, s + 1, Vec(10, 0)); // unknown session
+    Commit(lim, kT0, s, Vec(20, 0));
+    const Decision d = lim.Check(kT0 + 1000, s, Vec(8, 0), Vec(0, 0), Proto(1));
+    ASSERT_EQ(d.verdict, Verdict::Send);
     lim.Deactivate();
-    lim.Record(kT0, s, Vec(10, 0)); // inactive
-    EXPECT_TRUE(lim.Net(kT0, 60000) == Vec(0, 0));
+    lim.SetStopPointing(Ptg(10, 70));
+    lim.Record(d, kT0 + 2000, Vec(8, 0));
+
+    const uint64_t s2 = lim.StartSession(Ptg(10, 70), nullptr);
+    EXPECT_NEAR(lim.Net(kT0 + 3000, 60000).west, 28.0, 1e-9);
+    // Another 8 arc-seconds west would end 36 arc-seconds out, beyond the 30 arc-second limit.
+    EXPECT_EQ(lim.Check(kT0 + 3000, s2, Vec(8, 0), Vec(0, 0), Proto(2)).verdict, Verdict::Withhold);
+}
+
+TEST(MotionLimiter, MoveAuthorisedBeforeANewSessionIsRecordedInIt)
+{
+    MotionLimiter lim;
+    const uint64_t s = StartEnabled(lim);
+    const Decision d = lim.Check(kT0, s, Vec(8, 0), Vec(0, 0), Proto(1));
+    lim.Deactivate();
+    lim.StartSession(Ptg(10, 70), nullptr);
+    lim.Record(d, kT0 + 1000, Vec(8, 0));
+    EXPECT_NEAR(lim.Net(kT0 + 2000, 60000).west, 8.0, 1e-9);
+}
+
+TEST(MotionLimiter, MoveAuthorisedBeforeADisconnectIsNotRecorded)
+{
+    MotionLimiter lim;
+    const uint64_t s = StartEnabled(lim);
+    const Decision d = lim.Check(kT0, s, Vec(8, 0), Vec(0, 0), Proto(1));
+    lim.Disconnect();
+    lim.Record(d, kT0 + 1000, Vec(8, 0));
+    EXPECT_TRUE(lim.Net(kT0 + 2000, 60000) == Vec(0, 0));
+}
+
+TEST(MotionLimiter, MoveAuthorisedBeforeTheRecordIsClearedIsNotRecorded)
+{
+    {
+        MotionLimiter lim;
+        const uint64_t s = StartEnabled(lim);
+        const Decision d = lim.Check(kT0, s, Vec(8, 0), Vec(0, 0), Proto(1));
+        lim.ClearRecord();
+        lim.Record(d, kT0 + 1000, Vec(8, 0));
+        EXPECT_TRUE(lim.Net(kT0 + 2000, 60000) == Vec(0, 0));
+    }
+    {
+        // a slew between sessions clears the record too
+        MotionLimiter lim;
+        const uint64_t s = StartEnabled(lim);
+        const Decision d = lim.Check(kT0, s, Vec(8, 0), Vec(0, 0), Proto(1));
+        lim.Deactivate();
+        lim.SetStopPointing(Ptg(10, 70));
+        lim.StartSession(Ptg(10, 75), nullptr);
+        lim.Record(d, kT0 + 1000, Vec(8, 0));
+        EXPECT_TRUE(lim.Net(kT0 + 2000, 60000) == Vec(0, 0));
+    }
+}
+
+TEST(MotionLimiter, OnlyAuthorisedMovesAreRecorded)
+{
+    MotionLimiter lim;
+    const uint64_t s = StartEnabled(lim);
+
+    Decision never;
+    never.session = s;
+    lim.Record(never, kT0, Vec(10, 0)); // never passed Admit or Check
+
+    lim.Record(lim.Admit(s + 1, Proto(1)), kT0, Vec(10, 0)); // unknown session
+
+    RecordNet24(lim, s);
+    const Decision withheld = TripCheck(lim, s, 2);
+    ASSERT_EQ(withheld.verdict, Verdict::Withhold);
+    lim.Record(withheld, kT0 + 1000, Vec(7.2, 0));
+
+    const Decision cancelled = lim.Admit(s, Proto(3)); // held
+    ASSERT_EQ(cancelled.verdict, Verdict::Cancel);
+    lim.Record(cancelled, kT0 + 1000, Vec(10, 0));
+
+    EXPECT_NEAR(lim.Net(kT0 + 2000, 60000).west, 24.0, 1e-9);
+}
+
+TEST(MotionLimiter, NetBeyondTheLimitStillSendsAZeroOrCorrectivePair)
+{
+    MotionLimiter lim;
+    const uint64_t s = StartEnabled(lim);
+    Commit(lim, kT0, s, Vec(32, 0)); // recovery moves are recorded unchecked
+    EXPECT_EQ(lim.Check(kT0 + 1000, s, Vec(0, 0), Vec(0, 0), Proto(1)).verdict, Verdict::Send);
+    EXPECT_EQ(lim.Check(kT0 + 1000, s, Vec(-2, 0), Vec(0, 0), Proto(2)).verdict, Verdict::Send);
+    EXPECT_FALSE(lim.IsHeld());
+    EXPECT_EQ(lim.Check(kT0 + 1000, s, Vec(1, 0), Vec(0, 0), Proto(3)).verdict, Verdict::Withhold);
 }
 
 TEST(MotionLimiter, WindowComesFromConfiguration)
@@ -433,7 +527,7 @@ TEST(MotionLimiter, WindowComesFromConfiguration)
     MotionLimiter lim;
     lim.Configure(Cfg(true, 30, 10));
     const uint64_t s = lim.StartSession(Ptg(10, 70), nullptr);
-    lim.Record(kT0, s, Vec(24, 0));
+    Commit(lim, kT0, s, Vec(24, 0));
     // 20 s later the 24 arc-second move is outside the 10 s window.
     const Decision d = lim.Check(kT0 + 20000, s, Vec(7.2, 0), Vec(0, 0), Proto(1));
     EXPECT_EQ(d.verdict, Verdict::Send);

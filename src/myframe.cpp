@@ -2305,7 +2305,8 @@ void MyFrame::StartMotionSession()
 
     MotionLimit::EligibilityInputs in;
     in.aoConfigured = false;
-    in.raCalibrated = pMount->IsCalibrated();
+    in.raCalibrated =
+        pMount->IsCalibrated() && MotionLimit::CalibratedRateUsable(pMount->MountCal().xRate, CALIBRATION_RATE_UNCALIBRATED);
     in.raRatePxPerMs = pMount->xRate();
     in.cameraPresent = pCamera != nullptr;
     in.pixelSizeUm = pCamera ? pCamera->GetCameraPixelSize() : 0.0;

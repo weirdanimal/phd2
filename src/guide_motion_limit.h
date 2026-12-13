@@ -99,8 +99,11 @@ struct EndpointCheck
 
 // A correction pair is an RA half and a Dec half that may be issued in either order or alone, so
 // the guide position can end at net+ra, net+dec or net+ra+dec. The pair is acceptable only if all
-// three stay within limitArcsec (inclusive) of the start. A non-finite motion or limit is never
-// within: the check must refuse rather than pass what it cannot measure.
+// three stay within limitArcsec (inclusive) of the start. When the net is already beyond the
+// limit (recovery moves are recorded unchecked, an opposing entry can age out of the window, the
+// limit can be lowered), the bound is the net's own distance instead: a pair is refused only if
+// it would push the net farther out, so a zero or corrective pair still passes. A non-finite
+// motion or limit is never within: the check must refuse rather than pass what it cannot measure.
 inline EndpointCheck CheckPairEndpoints(MotionVec net, MotionVec ra, MotionVec dec, double limitArcsec)
 {
     const MotionVec raOnly = net + ra;
@@ -127,7 +130,8 @@ inline EndpointCheck CheckPairEndpoints(MotionVec net, MotionVec ra, MotionVec d
             c.worst = e.first;
         }
     }
-    c.within = std::isfinite(limitArcsec) && c.worstArcsec <= limitArcsec;
+    const double bound = std::max(limitArcsec, Magnitude(net));
+    c.within = std::isfinite(limitArcsec) && std::isfinite(c.worstArcsec) && c.worstArcsec <= bound;
     return c;
 }
 
@@ -144,6 +148,13 @@ inline double SkySeparationDeg(double raHours1, double decDeg1, double raHours2,
     double h = s1 * s1 + std::cos(dec1) * std::cos(dec2) * s2 * s2;
     h = std::min(1.0, std::max(0.0, h));
     return 2.0 * std::asin(std::sqrt(h)) / kDegToRad;
+}
+
+// A calibrated rate in pixels per ms is usable when it is finite, positive and not the value
+// that marks an axis as uncalibrated.
+inline bool CalibratedRateUsable(double ratePxPerMs, double uncalibratedMarker)
+{
+    return std::isfinite(ratePxPerMs) && ratePxPerMs > 0 && ratePxPerMs != uncalibratedMarker;
 }
 
 struct EligibilityInputs

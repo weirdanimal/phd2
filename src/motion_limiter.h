@@ -69,6 +69,8 @@ struct Decision
     Verdict verdict = Verdict::Unchecked;
     bool ceilingsApply = false;
     uint64_t session = 0;
+    // The record generation when the move was authorised; 0 for a move never authorised
+    uint64_t recordEpoch = 0;
     uint64_t moveSeq = 0;
     long frameNumber = 0;
     bool lossAlreadyReported = false;
@@ -118,9 +120,11 @@ public:
     HoldSummary Deactivate();
     // Stored separately from Deactivate so that slow pointing I/O happens after deactivation.
     void SetStopPointing(const Pointing& stop);
-    // Deactivate, forget the motion record and drop any pending trip.
+    // Deactivate, forget the motion record and drop any pending trip. Moves authorised before
+    // this are no longer recorded.
     HoldSummary Disconnect();
-    // The calibration was cleared or replaced, so earlier motion is in the wrong frame.
+    // The calibration was cleared or replaced, so earlier motion is in the wrong frame. Moves
+    // authorised before this are no longer recorded.
     void ClearRecord();
 
     // Pre-algorithm guard. Cancel if the limit is enabled, the move's session was eligible and is
@@ -130,8 +134,11 @@ public:
     // the session is not eligible, else the endpoint test: Send (ceilingsApply = enforcing),
     // Withhold (latches the hold and stores the pending trip) or WouldTrip (limit disabled).
     Decision Check(int64_t tMs, uint64_t session, MotionVec ra, MotionVec dec, Decision proto);
-    // Only recorded when the session is the active one and eligible.
-    void Record(int64_t tMs, uint64_t session, MotionVec m);
+    // Commits the motion a move authorised by Admit or Check actually commanded. It is recorded
+    // when the move's session was eligible, even if that session has stopped since (the pulse
+    // was sent), unless the record was cleared after the authorisation (disconnect, calibration
+    // change, slew). Cancelled and withheld moves sent nothing and are never recorded.
+    void Record(const Decision& authorised, int64_t tMs, MotionVec m);
 
     // True exactly once for the stored trip, also after its session was deactivated.
     bool TakePendingTrip(uint64_t session, uint64_t moveSeq);
@@ -148,11 +155,13 @@ private:
     bool WasEligibleLocked(uint64_t session) const;
     bool ShouldCancelLocked(uint64_t session) const;
     HoldSummary ReleaseHoldLocked();
+    void ClearRecordLocked();
     Decision Stamp(uint64_t session, Decision d) const;
 
     mutable std::mutex m_mutex;
     Config m_config;
     GuideMotionRecord m_record;
+    uint64_t m_recordEpoch = 1; // advanced whenever the record is cleared
 
     uint64_t m_lastSessionId = 0;
     bool m_active = false;

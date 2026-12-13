@@ -148,6 +148,42 @@ TEST(CheckPairEndpoints, NonFiniteMotionIsNeverWithin)
     EXPECT_EQ(c.worst, Endpoint::Ra);
 
     EXPECT_FALSE(CheckPairEndpoints(zero, zero, zero, kNaN).within);
+
+    // An infinite net must not widen the bound to infinity.
+    c = CheckPairEndpoints(infVec, zero, zero, 30);
+    EXPECT_FALSE(c.within);
+    EXPECT_EQ(c.worstArcsec, kInf);
+}
+
+// Once the net is already beyond the limit (recovery moves are recorded unchecked, an opposing
+// entry can age out of the window, the limit can be lowered), a pair is withheld only if it would
+// take the net farther out than it already is.
+TEST(CheckPairEndpoints, NetBeyondTheLimitAcceptsAZeroPair)
+{
+    EndpointCheck c = CheckPairEndpoints({ 32, 0 }, { 0, 0 }, { 0, 0 }, 30);
+    EXPECT_TRUE(c.within);
+    EXPECT_NEAR(c.worstArcsec, 32.0, 1e-9);
+}
+
+TEST(CheckPairEndpoints, NetBeyondTheLimitAcceptsACorrectivePair)
+{
+    EndpointCheck c = CheckPairEndpoints({ 32, 0 }, { -5, 0 }, { 0, 0 }, 30);
+    EXPECT_TRUE(c.within);
+
+    c = CheckPairEndpoints({ 24, 24 }, { -3, 0 }, { 0, -3 }, 30);
+    EXPECT_TRUE(c.within);
+}
+
+TEST(CheckPairEndpoints, NetBeyondTheLimitWithholdsAPairThatTakesItFartherOut)
+{
+    EndpointCheck c = CheckPairEndpoints({ 32, 0 }, { 1, 0 }, { 0, 0 }, 30);
+    EXPECT_FALSE(c.within);
+    EXPECT_EQ(c.worst, Endpoint::Ra);
+
+    // The RA half corrects, but the Dec half alone would end farther out than the net.
+    c = CheckPairEndpoints({ 32, 0 }, { -5, 0 }, { 0, 3 }, 30);
+    EXPECT_FALSE(c.within);
+    EXPECT_EQ(c.worst, Endpoint::Dec);
 }
 
 TEST(SkySeparation, WrapsAcrossZeroHoursRa)
@@ -199,6 +235,15 @@ TEST(MotionEligibility, AoConfiguredIsIneligible)
     EligibilityInputs in = C11Inputs();
     in.aoConfigured = true;
     EXPECT_STREQ(MotionEligibility(in), "AO configured");
+}
+
+TEST(CalibratedRateUsable, RejectsTheUncalibratedMarkerAndInvalidRates)
+{
+    const double marker = 123e4;
+    EXPECT_TRUE(CalibratedRateUsable(0.006537, marker));
+    EXPECT_FALSE(CalibratedRateUsable(marker, marker));
+    for (double rate : { 0.0, -1.0, kNaN, kInf })
+        EXPECT_FALSE(CalibratedRateUsable(rate, marker)) << "rate " << rate;
 }
 
 TEST(MotionEligibility, UncalibratedOrInvalidRaRateIsIneligible)
