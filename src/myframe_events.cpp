@@ -629,6 +629,10 @@ void MyFrame::OnMoveComplete(wxThreadEvent& event_)
 
         Mount::MOVE_RESULT moveResult = event.result;
 
+        // before the guide step is published and before a deferred guiding-stopped notification
+        // closes the guide-log section, so a trip is always logged inside its section
+        DeliverMotionDecision(mount, event.motion);
+
         mount->LogGuideStepInfo();
 
         // deliver the outstanding GuidingStopped notification if this is a late-arriving

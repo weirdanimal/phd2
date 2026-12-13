@@ -144,6 +144,7 @@ public:
                                                       BrainCtrlIdMap& CtrlMap) override;
 
     void LoadProfileSettings() override;
+    void HoldForMotionLimit() override;
 
 private:
     bool IsValidLockPosition(const PHD_Point& pt) final;

@@ -134,6 +134,8 @@ struct GuiderOffset
 {
     PHD_Point cameraOfs;
     PHD_Point mountOfs;
+    // queued with the move's session, sequence, frame and loss flag; returned with the verdict
+    MotionLimit::Decision motion;
 };
 
 class Guider : public wxWindow
@@ -173,6 +175,7 @@ class Guider : public wxWindow
     // a hold that ended when guiding stopped, kept until the next guiding-stopped or guiding-started
     // notification logs it
     MotionLimit::HoldSummary m_motionHoldSummary;
+    int64_t m_motionDebugMs; // when the periodic motion-limit debug line was last written
     double m_maxStarHFD;
     bool m_userMultiStarMode;
     unsigned int m_autoSelDownsample; // downsample factor for star auto-selection, 0=Auto
@@ -312,6 +315,11 @@ public:
     void ClearDitherRecenter() { m_ditherRecenterRemaining.Invalidate(); }
     // restarts the lock-position shift from where the lock position is now
     void RebaseLockShiftClock() { m_lockPosition.BeginShift(); }
+    // marks the primary star lost for a motion-limit hold, keeping its position
+    virtual void HoldForMotionLimit() { }
+    // reports a frame lost to a motion-limit hold to the guide log, event server, graph and status
+    // bar, with no move and no beep
+    void ReportMotionLimitFrame(long frameNumber);
 
     void SetAutoSelDownsample(unsigned int val);
     unsigned int GetAutoSelDownsample() const;

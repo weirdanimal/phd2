@@ -216,6 +216,8 @@ MyFrame::MyFrame()
     m_mgr.SetManagedWindow(this);
 
     m_frameCounter = 0;
+    m_primaryMoveSeq = 0;
+    m_primaryMoveFrame = 0;
     m_pPrimaryWorkerThread = nullptr;
     StartWorkerThread(m_pPrimaryWorkerThread);
     m_pSecondaryWorkerThread = nullptr;
@@ -1738,6 +1740,11 @@ void MyFrame::ScheduleExposure()
 
 void MyFrame::SchedulePrimaryMove(Mount *mount, const GuiderOffset& ofs, unsigned int moveOptions)
 {
+    SchedulePrimaryMove(mount, ofs, moveOptions, false);
+}
+
+void MyFrame::SchedulePrimaryMove(Mount *mount, const GuiderOffset& ofs, unsigned int moveOptions, bool lossAlreadyReported)
+{
     Debug.Write(wxString::Format("SchedulePrimaryMove(%p, x=%.2f, y=%.2f, opts=%u)\n", mount, ofs.cameraOfs.X, ofs.cameraOfs.Y,
                                  moveOptions));
 
@@ -1750,7 +1757,22 @@ void MyFrame::SchedulePrimaryMove(Mount *mount, const GuiderOffset& ofs, unsigne
         mount->IncrementRequestCount();
 
     assert(m_pPrimaryWorkerThread);
-    m_pPrimaryWorkerThread->EnqueueWorkerThreadMoveRequest(mount, ofs, moveOptions);
+
+    if (!mount->MotionLimitApplies())
+    {
+        m_pPrimaryWorkerThread->EnqueueWorkerThreadMoveRequest(mount, ofs, moveOptions);
+        return;
+    }
+
+    // tag the move so the worker thread can tell which guiding session and frame it belongs to
+    GuiderOffset tagged = ofs;
+    tagged.motion = MotionLimit::Decision();
+    tagged.motion.session = mount->GetMotionLimiter().CurrentSession();
+    tagged.motion.moveSeq = ++m_primaryMoveSeq;
+    tagged.motion.frameNumber = m_frameCounter;
+    tagged.motion.lossAlreadyReported = lossAlreadyReported;
+    m_primaryMoveFrame = m_frameCounter;
+    m_pPrimaryWorkerThread->EnqueueWorkerThreadMoveRequest(mount, tagged, moveOptions);
 }
 
 void MyFrame::ScheduleSecondaryMove(Mount *mount, const GuiderOffset& ofs, unsigned int moveOptions)
@@ -2300,6 +2322,100 @@ void MyFrame::LogMotionHoldEnded()
     MotionLimit::HoldSummary held = pGuider->TakeMotionHoldSummary();
     if (held.wasHeld)
         GuideLog.NotifyMotionLimit(wxString::Format(" hold ended (guiding stopped) after %d frames", held.heldFrames));
+}
+
+bool MotionLimitHeld()
+{
+    return pMount && pMount->MotionLimitApplies() && pMount->GetMotionLimiter().IsHeld();
+}
+
+static const char *MotionDirStr(MotionLimit::AxisDir dir)
+{
+    switch (dir)
+    {
+    case MotionLimit::AxisDir::West:
+        return "W";
+    case MotionLimit::AxisDir::East:
+        return "E";
+    case MotionLimit::AxisDir::North:
+        return "N";
+    case MotionLimit::AxisDir::South:
+        return "S";
+    case MotionLimit::AxisDir::None:
+        break;
+    }
+    return "-";
+}
+
+static const char *MotionEndpointStr(MotionLimit::Endpoint endpoint)
+{
+    switch (endpoint)
+    {
+    case MotionLimit::Endpoint::Ra:
+        return "RA";
+    case MotionLimit::Endpoint::Dec:
+        return "Dec";
+    case MotionLimit::Endpoint::Both:
+        return "both";
+    case MotionLimit::Endpoint::None:
+        break;
+    }
+    return "none";
+}
+
+// RA positive is West, Dec positive is South, in arc-seconds
+static wxString MotionCheckNumbers(const MotionLimit::Decision& d, const char *pulses)
+{
+    return wxString::Format(
+        ", frame %ld, committed %.1f arc-sec (RA %.1f, Dec %.1f) in %d s, projected %.1f > %.1f, %s RA %d ms "
+        "%s, Dec %d ms %s",
+        d.frameNumber, MotionLimit::Magnitude(d.committed), d.committed.west, d.committed.south, d.windowSec, d.worstArcsec,
+        d.limitArcsec, pulses, d.raMs, MotionDirStr(d.raDir), d.decMs, MotionDirStr(d.decDir));
+}
+
+void MyFrame::DeliverMotionDecision(Mount *mount, const MotionLimit::Decision& d)
+{
+    MotionLimit::MotionLimiter& limiter = mount->GetMotionLimiter();
+
+    if (d.verdict == MotionLimit::Verdict::WouldTrip)
+    {
+        GuideLog.NotifyMotionLimit(" (disabled) would trip" + MotionCheckNumbers(d, "sent") + ", worst endpoint " +
+                                   MotionEndpointStr(d.worst));
+        return;
+    }
+
+    if (d.verdict != MotionLimit::Verdict::Withhold)
+        return;
+
+    // The algorithms already consumed the withheld result, so their state no longer matches what
+    // the mount did. A completion from an earlier session must not disturb a newer one.
+    if (d.session == limiter.CurrentSession())
+        mount->ResetGuideAlgorithms();
+
+    if (!limiter.TakePendingTrip(d.session, d.moveSeq))
+    {
+        // the setting was turned off or the mount disconnected; the release already cleared the
+        // recentre and rebased the lock shift
+        GuideLog.NotifyMotionLimit(wxString::Format(" trip discarded (limit disabled), frame %ld", d.frameNumber));
+        return;
+    }
+
+    GuideLog.NotifyMotionLimit(MotionCheckNumbers(d, "withheld") + ", holding, worst endpoint " + MotionEndpointStr(d.worst));
+    Debug.Write(wxString::Format("MotionLimit: trip on frame %ld, session %llu, move %llu\n", d.frameNumber,
+                                 static_cast<unsigned long long>(d.session), static_cast<unsigned long long>(d.moveSeq)));
+    pGuider->ClearDitherRecenter();
+
+    if (pGuider->IsGuiding())
+    {
+        pGuider->HoldForMotionLimit();
+        // a frame the lost-star path reported has already beeped
+        if (!d.lossAlreadyReported)
+        {
+            pGuider->ReportMotionLimitFrame(d.frameNumber);
+            if (GetBeepForLostStar())
+                wxBell();
+        }
+    }
 }
 
 void MyFrame::NotifyGuidingStarted()

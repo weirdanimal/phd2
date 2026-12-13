@@ -416,6 +416,12 @@ public:
     void ScheduleExposure();
 
     void SchedulePrimaryMove(Mount *mount, const GuiderOffset& ofs, unsigned int moveOptions);
+    // lossAlreadyReported: the frame behind this move was already reported lost, so a motion-limit
+    // trip on it must not report it or beep again
+    void SchedulePrimaryMove(Mount *mount, const GuiderOffset& ofs, unsigned int moveOptions, bool lossAlreadyReported);
+    // the sequence number and frame of the last move tagged for the motion limit
+    uint64_t LastPrimaryMoveSeq() const { return m_primaryMoveSeq; }
+    long LastPrimaryMoveFrame() const { return m_primaryMoveFrame; }
     void ScheduleSecondaryMove(Mount *mount, const GuiderOffset& ofs, unsigned int moveOptions);
     void ScheduleAxisMove(Mount *mount, const GUIDE_DIRECTION direction, int duration, unsigned int moveOptions);
     void ScheduleManualMove(Mount *mount, const GUIDE_DIRECTION direction, int duration);
@@ -508,6 +514,10 @@ private:
     void StartMotionSession();
     // writes the hold summary that the guider kept when guiding stopped, if any
     void LogMotionHoldEnded();
+    // acts on the motion-limit verdict a completed move carries back: holds and logs on a trip
+    void DeliverMotionDecision(Mount *mount, const MotionLimit::Decision& d);
+    uint64_t m_primaryMoveSeq;
+    long m_primaryMoveFrame;
     bool StartWorkerThread(WorkerThread *& pWorkerThread);
     bool StopWorkerThread(WorkerThread *& pWorkerThread);
     void OnStatusMsg(wxThreadEvent& event);
@@ -799,5 +809,8 @@ extern int GetIntChoice(wxChoice *choice, int dflt);
 
 // utility function to set an integer value in a wxChoice control
 extern void SetIntChoice(wxChoice *choice, int value);
+
+// true while the primary mount's motion limit is holding guide output for the guiding session
+extern bool MotionLimitHeld();
 
 #endif /* MYFRAME_H_INCLUDED */

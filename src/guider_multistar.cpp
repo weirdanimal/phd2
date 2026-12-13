@@ -588,6 +588,13 @@ wxRect GuiderMultiStar::GetBoundingBox() const
     }
 }
 
+// The star is reported lost while its position is kept, so guiding resumes from the same place
+// when the hold ends
+void GuiderMultiStar::HoldForMotionLimit()
+{
+    m_primaryStar.SetError(Star::STAR_ERROR);
+}
+
 void GuiderMultiStar::InvalidateCurrentPosition(bool fullReset)
 {
     m_primaryStar.Invalidate();

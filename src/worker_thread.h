@@ -81,6 +81,7 @@ struct MoveCompleteEvent : public wxThreadEvent
     unsigned int moveOptions;
     Mount::MOVE_RESULT result;
     Mount *mount;
+    MotionLimit::Decision motion; // the motion-limit verdict, separate from the hardware result
 
     MoveCompleteEvent(const MOVE_REQUEST& move);
 };
