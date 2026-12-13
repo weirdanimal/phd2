@@ -11,7 +11,7 @@ Clouds can no longer walk the mount off target: guiding refuses runaway net moti
 ## Notes
 
 - Releases are tested one at a time on Mark's rigs (Windows installers built by CI) before the next one starts.
-- `autofind-eccentricity` is the fork's working trunk (local only; `master` mirrors upstream PHD2). Feature branches start from it. Nothing is pushed without Mark's word.
+- `develop` is the fork's own development merge branch (local only; `master` mirrors upstream PHD2). Feature branches start from it and merge back into it; `autofind-eccentricity` and `motion-limit` are kept as they were merged, for eventual pull requests to upstream PHD2 (each will be rebuilt on upstream `master` without the backlog files and the Windows build workflow). Nothing is pushed without Mark's word.
 - Linux build in the sandbox: out of tree in `~/phd2-work/build`, `-DOPENSOURCE_ONLY=1` (vendor SDKs clash at link time on Linux).
 - Specs and plans for items started before this backlog live outside the repository in `~/phd2-work/specs/` and `~/phd2-work/plans/`.
 - Evidence for the cloud failure mode: the C11 guide log of 2026-12-11 (three walk-offs, 21:36, 00:46, 01:52) and the matching NINA log.
