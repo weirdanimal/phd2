@@ -338,6 +338,8 @@ set(guiding_SRC
   ${phd_src_dir}/guider_multistar.h
   ${phd_src_dir}/guider.cpp
   ${phd_src_dir}/guider.h
+  ${phd_src_dir}/motion_limiter.cpp
+  ${phd_src_dir}/motion_limiter.h
   ${phd_src_dir}/guiders.h
   ${phd_src_dir}/zfilterfactory.cpp
   ${phd_src_dir}/zfilterfactory.h

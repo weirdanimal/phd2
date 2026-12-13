@@ -1,0 +1,181 @@
+#ifndef MOTION_LIMITER_H
+#define MOTION_LIMITER_H
+
+// The guiding motion limit as a state machine with no dependency on wxWidgets or on PHD2
+// classes. The worker thread asks it to admit, authorise and record guide moves; the main thread
+// configures it, starts and ends guiding sessions and collects the trip. One mutex guards all
+// state, and nothing is called back while it is held. Time is always passed in, never read.
+//
+// A guiding session is the span from guiding start to guiding stop. Session 0 means "no session":
+// either none was ever started or the move was not tagged with one. It is never cancelled and
+// never checked. The limiter remembers whether the current and the previous session were eligible
+// for the limit; that is enough because only one session runs at a time and a stale move can only
+// belong to the session just before.
+
+#include "guide_motion_limit.h"
+#include "pulse_policy.h"
+
+#include <cstdint>
+#include <mutex>
+#include <string>
+
+namespace MotionLimit
+{
+
+struct Config
+{
+    bool enabled = false;
+    double limitArcsec = 30;
+    int windowSec = 60;
+};
+
+inline bool operator==(const Config& a, const Config& b)
+{
+    return a.enabled == b.enabled && a.limitArcsec == b.limitArcsec && a.windowSec == b.windowSec;
+}
+
+inline bool operator!=(const Config& a, const Config& b)
+{
+    return !(a == b);
+}
+
+struct Pointing
+{
+    bool valid = false;
+    double raHours = 0;
+    double decDeg = 0;
+};
+
+enum class Verdict : int
+{
+    // The move ran (or returned early) without a check: recovery, measurement, output off, zero
+    // dead-reckoning, an early error, or an ineligible session.
+    Unchecked,
+    // Nothing was sent because the session is stale or the limiter is holding while enforcing.
+    Cancel,
+    // The move was within the limit; ceilingsApply says whether the previewed pulses are caps.
+    Send,
+    // The move would have broken the limit and was not sent; the hold is latched.
+    Withhold,
+    // The move would have broken the limit but the limit is disabled, so it was sent.
+    WouldTrip
+};
+
+enum class MoveKind : int
+{
+    GuideStep,
+    Deduced,
+    Recovery
+};
+
+// Plain data: it is copied through memset-zeroed messages, so it must stay trivially copyable and
+// hold no strings or other non-trivial members.
+struct Decision
+{
+    Verdict verdict = Verdict::Unchecked;
+    MoveKind kind = MoveKind::GuideStep;
+    bool ceilingsApply = false;
+    uint64_t session = 0;
+    uint64_t moveSeq = 0;
+    long frameNumber = 0;
+    bool lossAlreadyReported = false;
+    double limitArcsec = 0;
+    int windowSec = 0;
+    MotionVec committed; // net motion over the window before this move
+    double worstArcsec = 0; // distance of the farthest endpoint of the move from the start
+    Endpoint worst = Endpoint::None;
+    int raMs = 0;
+    AxisDir raDir = AxisDir::None;
+    int decMs = 0;
+    AxisDir decDir = AxisDir::None;
+};
+
+struct HoldSummary
+{
+    bool wasHeld = false;
+    int heldFrames = 0;
+};
+
+struct ConfigChange
+{
+    bool changed = false;
+    HoldSummary releasedHold;
+};
+
+class MotionLimiter
+{
+public:
+    // Unchanged configuration is a no-op. Disabling releases the hold and drops the pending trip;
+    // the released hold is returned from the same lock acquisition that changed the setting.
+    // The motion record is kept.
+    ConfigChange Configure(const Config& cfg);
+    Config GetConfig() const;
+
+    // Begins a session and returns its ID. The record is cleared when the pointing stored at the
+    // last stop and this one are both valid and more than five arc-minutes apart (the mount was
+    // slewed, so earlier motion no longer describes this field). The hold, the held-frame count
+    // and any pending trip are cleared. ineligibleReason is nullptr when the limit can be used.
+    uint64_t StartSession(int64_t tMs, const Pointing& start, const char *ineligibleReason);
+    uint64_t CurrentSession() const; // 0 before the first session
+
+    // The session is inactive at once. Idempotent: the hold summary comes back only the first
+    // time. A pending trip is kept so that the main thread can still report it.
+    HoldSummary Deactivate();
+    // Stored separately from Deactivate so that slow pointing I/O happens after deactivation.
+    void SetStopPointing(const Pointing& stop);
+    // Deactivate, forget the motion record and drop any pending trip.
+    HoldSummary Disconnect();
+    // The calibration was cleared or replaced, so earlier motion is in the wrong frame.
+    void ClearRecord();
+
+    // Pre-algorithm guard. Cancel if the limit is enabled, the move's session was eligible and is
+    // not the active session, or if enforcing and held; else Unchecked.
+    Decision Admit(uint64_t session, Decision proto);
+    // Final authorisation, atomic under one lock: Cancel on the same rule as Admit, Unchecked if
+    // the session is not eligible, else the endpoint test: Send (ceilingsApply = enforcing),
+    // Withhold (latches the hold and stores the pending trip) or WouldTrip (limit disabled).
+    Decision Check(int64_t tMs, uint64_t session, MotionVec ra, MotionVec dec, Decision proto);
+    // Only recorded when the session is the active one and eligible.
+    void Record(int64_t tMs, uint64_t session, MotionVec m);
+
+    // True exactly once for the stored trip, also after its session was deactivated.
+    bool TakePendingTrip(uint64_t session, uint64_t moveSeq);
+    // Enabled, a session is active and the hold is latched.
+    bool IsHeld() const;
+    void CountHeldFrame();
+
+    bool SessionEligible() const;
+    std::string IneligibleReason() const;
+    MotionVec Net(int64_t tMs, int64_t windowMs) const;
+
+private:
+    bool IsActiveSessionLocked(uint64_t session) const;
+    bool WasEligibleLocked(uint64_t session) const;
+    bool ShouldCancelLocked(uint64_t session) const;
+    HoldSummary ReleaseHoldLocked();
+    Decision Stamp(uint64_t session, Decision d) const;
+
+    mutable std::mutex m_mutex;
+    Config m_config;
+    GuideMotionRecord m_record;
+
+    uint64_t m_lastSessionId = 0;
+    bool m_active = false;
+    bool m_eligible = false;
+    std::string m_ineligibleReason;
+    uint64_t m_previousSessionId = 0;
+    bool m_previousEligible = false;
+
+    bool m_held = false;
+    int m_heldFrames = 0;
+
+    bool m_tripPending = false;
+    uint64_t m_tripSession = 0;
+    uint64_t m_tripMoveSeq = 0;
+
+    Pointing m_stopPointing;
+};
+
+} // namespace MotionLimit
+
+#endif
