@@ -1633,6 +1633,14 @@ void GuidingAsstWin::DisplayStaticRecommendations(const GADetails& details)
 
 void GuidingAsstWin::OnStart(wxCommandEvent& event)
 {
+    // while held, frames are not measured and no corrections are sent, so there is nothing to analyse
+    if (MotionLimitHeld())
+    {
+        m_gaStatus->SetLabel(
+            _("Guiding Assistant cannot start while guiding is held by the motion limit. Stop and restart guiding first."));
+        return;
+    }
+
     if (!pFrame->pGuider->IsGuiding())
         return;
 

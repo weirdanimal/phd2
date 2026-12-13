@@ -2373,7 +2373,7 @@ static wxString MotionCheckNumbers(const MotionLimit::Decision& d, const char *p
         d.limitArcsec, pulses, d.raMs, MotionDirStr(d.raDir), d.decMs, MotionDirStr(d.decDir));
 }
 
-void MyFrame::DeliverMotionDecision(Mount *mount, const MotionLimit::Decision& d)
+bool MyFrame::DeliverMotionDecision(Mount *mount, const MotionLimit::Decision& d)
 {
     MotionLimit::MotionLimiter& limiter = mount->GetMotionLimiter();
 
@@ -2381,11 +2381,11 @@ void MyFrame::DeliverMotionDecision(Mount *mount, const MotionLimit::Decision& d
     {
         GuideLog.NotifyMotionLimit(" (disabled) would trip" + MotionCheckNumbers(d, "sent") + ", worst endpoint " +
                                    MotionEndpointStr(d.worst));
-        return;
+        return false;
     }
 
     if (d.verdict != MotionLimit::Verdict::Withhold)
-        return;
+        return false;
 
     // The algorithms already consumed the withheld result, so their state no longer matches what
     // the mount did. A completion from an earlier session must not disturb a newer one.
@@ -2397,7 +2397,7 @@ void MyFrame::DeliverMotionDecision(Mount *mount, const MotionLimit::Decision& d
         // the setting was turned off or the mount disconnected; the release already cleared the
         // recentre and rebased the lock shift
         GuideLog.NotifyMotionLimit(wxString::Format(" trip discarded (limit disabled), frame %ld", d.frameNumber));
-        return;
+        return false;
     }
 
     GuideLog.NotifyMotionLimit(MotionCheckNumbers(d, "withheld") + ", holding, worst endpoint " + MotionEndpointStr(d.worst));
@@ -2416,6 +2416,8 @@ void MyFrame::DeliverMotionDecision(Mount *mount, const MotionLimit::Decision& d
                 wxBell();
         }
     }
+
+    return true;
 }
 
 void MyFrame::NotifyGuidingStarted()

@@ -60,6 +60,11 @@ public:
 
     static void AbortController(const wxString& reason);
     static void UpdateControllerState();
+    // Every completed primary-mount move that carries a move number, whatever its verdict. A
+    // settle success waiting for that move succeeds, or fails if the move was withheld.
+    static void OnMoveDecided(uint64_t moveSeq, bool withheld);
+    // The motion limit tripped: a settle in progress fails unless it waits for a move.
+    static void OnMotionLimitTrip();
     static void OnAppInit();
     static void OnAppExit();
 

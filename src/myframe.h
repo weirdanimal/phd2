@@ -515,7 +515,8 @@ private:
     // writes the hold summary that the guider kept when guiding stopped, if any
     void LogMotionHoldEnded();
     // acts on the motion-limit verdict a completed move carries back: holds and logs on a trip
-    void DeliverMotionDecision(Mount *mount, const MotionLimit::Decision& d);
+    // returns true when this completion delivered the trip that latched the hold
+    bool DeliverMotionDecision(Mount *mount, const MotionLimit::Decision& d);
     uint64_t m_primaryMoveSeq;
     long m_primaryMoveFrame;
     bool StartWorkerThread(WorkerThread *& pWorkerThread);

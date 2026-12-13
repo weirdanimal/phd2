@@ -33,6 +33,7 @@
  */
 
 #include "phd.h"
+#include "settle_gate.h"
 
 enum State
 {
@@ -81,6 +82,7 @@ struct ControllerState
     int droppedFrameCount;
     bool succeeded;
     wxString errorMsg;
+    MotionLimit::SettleGate gate;
 };
 
 static ControllerState ctrl;
@@ -147,12 +149,20 @@ static void do_fail(const wxString& msg)
     Debug.AddLine(wxString::Format("PhdController failed: %s", msg));
     ctrl.succeeded = false;
     ctrl.errorMsg = msg;
+    ctrl.gate.Clear();
     SETSTATE(STATE_FINISH);
 }
 
 bool PhdController::Dither(double pixels, bool forceRaOnly, const SettleParams& settle, wxString *errMsg)
 
 {
+    if (MotionLimitHeld())
+    {
+        Debug.AddLine("PhdController::Dither refused: motion limit hold");
+        *errMsg = _T("motion limit hold");
+        return false;
+    }
+
     if (ctrl.state != STATE_IDLE)
     {
         Debug.Write(wxString::Format("PhdController::Dither reentrancy state = %d op = %d\n", ctrl.state, ctrl.settleOp));
@@ -229,6 +239,14 @@ bool PhdController::Dither(double pixels, int settleFrames, wxString *errMsg)
 
 bool PhdController::DitherCompat(double pixels, wxString *errMsg)
 {
+    // refused before the abort so that a settle in progress is not disturbed
+    if (MotionLimitHeld())
+    {
+        Debug.AddLine("PhdController::DitherCompat refused: motion limit hold");
+        *errMsg = _T("motion limit hold");
+        return false;
+    }
+
     AbortController("manual or phd1-style dither");
 
     enum
@@ -241,6 +259,8 @@ bool PhdController::DitherCompat(double pixels, wxString *errMsg)
 
 void PhdController::AbortController(const wxString& reason)
 {
+    ctrl.gate.Clear();
+
     if (ctrl.state != STATE_IDLE)
     {
         do_fail(reason);
@@ -299,6 +319,64 @@ static bool IsAoBumpInProgress()
     return pMount && pMount->IsStepGuider() && static_cast<StepGuider *>(pMount)->IsBumpInProgress();
 }
 
+// A settle success decided on a frame whose guide move is still outstanding waits for that move,
+// because the motion limit may yet withhold it. Only while the limit is enforcing: with the
+// setting off the controller decides at once, as it always has. The next frame cannot arrive
+// before the move completes, so the deferral is always resolved by that move's completion.
+static bool DeferSuccessToOutstandingMove()
+{
+    if (!pMount || !pMount->MotionLimitApplies())
+        return false;
+
+    const MotionLimit::MotionLimiter& limiter = pMount->GetMotionLimiter();
+    if (!limiter.GetConfig().enabled || !limiter.SessionEligible())
+        return false;
+
+    if (!pMount->IsBusy() || pFrame->LastPrimaryMoveFrame() != static_cast<long>(pFrame->m_frameCounter))
+        return false;
+
+    if (ctrl.gate.Defer(pFrame->LastPrimaryMoveSeq()))
+        Debug.Write(wxString::Format("PhdController: settle success waits for move %llu\n",
+                                     static_cast<unsigned long long>(pFrame->LastPrimaryMoveSeq())));
+    return true;
+}
+
+void PhdController::OnMoveDecided(uint64_t moveSeq, bool withheld)
+{
+    if (ctrl.state != STATE_SETTLE_WAIT)
+        return;
+
+    MotionLimit::GateAction action = ctrl.gate.OnMoveDecided(moveSeq, withheld);
+
+    // ordinary completions never re-run the controller
+    if (action == MotionLimit::GateAction::None)
+        return;
+
+    if (action == MotionLimit::GateAction::Succeed)
+    {
+        Debug.Write(wxString::Format("PhdController: move %llu completed, settle succeeds\n",
+                                     static_cast<unsigned long long>(moveSeq)));
+        ctrl.succeeded = true;
+        SETSTATE(STATE_FINISH);
+    }
+    else
+    {
+        do_fail(_T("motion limit hold"));
+    }
+
+    UpdateControllerState();
+}
+
+void PhdController::OnMotionLimitTrip()
+{
+    // a pending deferral is resolved by its move's completion instead
+    if (ctrl.state != STATE_SETTLE_WAIT || ctrl.gate.Pending())
+        return;
+
+    do_fail(_T("motion limit hold"));
+    UpdateControllerState();
+}
+
 bool PhdController::CanGuide(wxString *error)
 {
     if (!all_gear_connected())
@@ -323,6 +401,7 @@ void PhdController::UpdateControllerState(void)
 
         case STATE_SETUP:
             Debug.AddLine("PhdController: setup");
+            ctrl.gate.Clear();
             ctrl.haveSaveSticky = false;
             ctrl.autoFindAttemptsRemaining = 3;
             ctrl.overrideDecGuideMode = false; // guide stop/start with no dithering
@@ -496,8 +575,16 @@ void PhdController::UpdateControllerState(void)
             break;
 
         case STATE_SETTLE_BEGIN:
+            ctrl.gate.Clear();
             EvtServer.NotifySettleBegin();
             GuideLog.NotifySettlingStateChange("Settling started");
+            if (MotionLimitHeld())
+            {
+                // guiding is held, so it cannot settle; fail now rather than at the timeout
+                ctrl.settleFrameCount = ctrl.droppedFrameCount = 0;
+                do_fail(_T("motion limit hold"));
+                break;
+            }
             if (ctrl.overrideDecGuideMode)
             {
                 Debug.Write(wxString::Format("PhdController: setting Dec guide mode to %s for dither settle\n",
@@ -513,6 +600,12 @@ void PhdController::UpdateControllerState(void)
 
         case STATE_SETTLE_WAIT:
         {
+            if (MotionLimitHeld())
+            {
+                do_fail(_T("motion limit hold"));
+                break;
+            }
+
             bool lockedOnStar = pFrame->pGuider->IsLocked();
             double currentError = pFrame->CurrentGuideError();
             bool inRange = lockedOnStar && currentError <= ctrl.settle.tolerancePx;
@@ -530,6 +623,11 @@ void PhdController::UpdateControllerState(void)
 
             if (ctrl.settleFrameCount >= ctrl.settle.frames)
             {
+                if (DeferSuccessToOutstandingMove())
+                {
+                    done = true;
+                    break;
+                }
                 ctrl.succeeded = true;
                 SETSTATE(STATE_FINISH);
                 break;
@@ -542,6 +640,11 @@ void PhdController::UpdateControllerState(void)
                     // first frame
                     if (ctrl.settle.settleTimeSec <= 0)
                     {
+                        if (DeferSuccessToOutstandingMove())
+                        {
+                            done = true;
+                            break;
+                        }
                         ctrl.succeeded = true;
                         SETSTATE(STATE_FINISH);
                         break;
@@ -550,6 +653,11 @@ void PhdController::UpdateControllerState(void)
                 }
                 else if (((timeInRange = ctrl.settleInRange->Time()) / 1000) >= ctrl.settle.settleTimeSec && !aoBumpInProgress)
                 {
+                    if (DeferSuccessToOutstandingMove())
+                    {
+                        done = true;
+                        break;
+                    }
                     ctrl.succeeded = true;
                     SETSTATE(STATE_FINISH);
                     break;
@@ -567,6 +675,7 @@ void PhdController::UpdateControllerState(void)
         }
 
         case STATE_FINISH:
+            ctrl.gate.Clear();
             if (ctrl.overrideDecGuideMode)
             {
                 Debug.Write(wxString::Format("PhdController: restore Dec guide mode to %s after dither\n",
