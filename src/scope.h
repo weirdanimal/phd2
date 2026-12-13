@@ -36,6 +36,8 @@
 #ifndef SCOPE_H_INCLUDED
 #define SCOPE_H_INCLUDED
 
+#include "pulse_policy.h"
+
 #define CALIBRATION_RATE_UNCALIBRATED 123e4
 
 class Scope;
@@ -230,6 +232,10 @@ public:
     void DeferPulseLimitAlertCheck() override;
     DEC_GUIDE_MODE GetDecGuideMode() const;
     bool SetDecGuideMode(int decGuideMode);
+
+    // Mapping from PHD2's guide direction and Dec guide mode to the motion-limit policy types
+    static MotionLimit::AxisDir AxisDirFor(GUIDE_DIRECTION direction);
+    static MotionLimit::DecPermit DecPermitFor(DEC_GUIDE_MODE mode);
 
     static wxString DecGuideModeStr(DEC_GUIDE_MODE m);
     static wxString DecGuideModeLocaleStr(DEC_GUIDE_MODE m);

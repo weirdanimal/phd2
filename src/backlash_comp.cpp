@@ -548,17 +548,17 @@ void BacklashComp::TrackBLCResults(unsigned int moveOptions, double yRawOffset)
 
 void BacklashComp::ApplyBacklashComp(unsigned int moveOptions, double yGuideDistance, int *yAmount)
 {
-    if (!(moveOptions & MOVEOPT_USE_BLC))
-        return;
-    if (!m_compActive || m_pulseWidth <= 0 || yGuideDistance == 0.0)
+    const MotionLimit::BacklashDecision decision = MotionLimit::BacklashRule(
+        (moveOptions & MOVEOPT_USE_BLC) != 0, m_compActive, m_pulseWidth, yGuideDistance, Scope::AxisDirFor(m_lastDirection));
+    if (!decision.updatesLastDirection)
         return;
 
-    GUIDE_DIRECTION dir = yGuideDistance > 0.0 ? DOWN : UP;
+    GUIDE_DIRECTION dir = decision.newLastDir == MotionLimit::AxisDir::South ? DOWN : UP;
     bool isAlgoResultMove = (moveOptions & MOVEOPT_ALGO_RESULT) != 0;
 
-    if (m_lastDirection != NONE && dir != m_lastDirection)
+    if (decision.extraMs > 0)
     {
-        *yAmount += m_pulseWidth;
+        *yAmount += decision.extraMs;
 
         if (isAlgoResultMove)
         {

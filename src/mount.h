@@ -146,8 +146,10 @@ struct MoveResultInfo
 {
     int amountMoved;
     bool limited;
+    // Input: when >= 0, the move is shortened to at most this many ms after the usual limits
+    int durationCeiling;
 
-    MoveResultInfo() : amountMoved(0), limited(false) { }
+    MoveResultInfo() : amountMoved(0), limited(false), durationCeiling(-1) { }
 };
 
 class MountConfigDialogCtrlSet : public ConfigDialogCtrlSet

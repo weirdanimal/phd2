@@ -167,6 +167,7 @@ public:
     void SetBacklashPulseWidth(int ms, int floor, int ceiling);
     void EnableBacklashComp(bool enable);
     bool IsEnabled() const { return m_compActive; }
+    GUIDE_DIRECTION GetLastDirection() const { return m_lastDirection; }
 
     // notify BLC about current raw dec offset, the result of prior moves
     void TrackBLCResults(unsigned int moveOptions, double yRawOffset);
