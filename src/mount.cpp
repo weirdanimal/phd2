@@ -1049,7 +1049,7 @@ Mount::MOVE_RESULT Mount::MoveOffset(GuiderOffset *ofs, unsigned int moveOptions
         // Every return path, including early returns and errors, then carries a verdict. A move left
         // over from a stopped session, or any move while held, is dropped before it can reach the
         // guide algorithms, the backlash tracking or the mount.
-        ofs->motion = m_motionLimiter.Admit(motionSession, ofs->motion);
+        ofs->motion = m_motionLimiter.Admit(MotionLimitNowMs(), motionSession, ofs->motion);
         if (ofs->motion.verdict == MotionLimit::Verdict::Cancel)
         {
             Debug.Write("MotionLimit: move cancelled before the guide algorithms\n");
@@ -1177,10 +1177,11 @@ Mount::MOVE_RESULT Mount::MoveOffset(GuiderOffset *ofs, unsigned int moveOptions
 
         if (motionMove == MotionMove::Checked || motionMove == MotionMove::Recovery)
         {
-            // what was commanded, including backlash pulses and clipping; a failed pulse moved 0
+            // what was commanded, including backlash pulses and clipping; a failed pulse moved 0. It
+            // is recorded at the time the move was authorised.
             const double scale = GetMotionScale();
             const double decRate = DecRateUsable(m_cal.yRate) ? m_cal.yRate : 0.0;
-            m_motionLimiter.Record(ofs->motion, MotionLimitNowMs(),
+            m_motionLimiter.Record(ofs->motion,
                                    PulseMotion(xDirection, xMoveResult.amountMoved, m_xRate, scale) +
                                        PulseMotion(yDirection, yMoveResult.amountMoved, decRate, scale));
         }

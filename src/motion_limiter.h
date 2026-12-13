@@ -76,6 +76,9 @@ struct Decision
     uint64_t session = 0;
     // The record generation when the move was authorised; 0 for a move never authorised
     uint64_t recordEpoch = 0;
+    // When the move was authorised: the time its check measured the net against, and the time
+    // its motion is recorded at
+    int64_t authorisedMs = 0;
     uint64_t moveSeq = 0;
     long frameNumber = 0;
     bool lossAlreadyReported = false;
@@ -116,15 +119,19 @@ public:
 
     // Begins a session and returns its ID. The record is cleared when the pointing stored at the
     // last stop and this one are both valid and more than five arc-minutes apart (the mount was
-    // slewed, so earlier motion no longer describes this field). The hold, the held-frame count
-    // and any pending trip are cleared. ineligibleReason is nullptr when the limit can be used.
+    // slewed, so earlier motion no longer describes this field). The stored stop pointing is then
+    // forgotten: only a pointing read after this session ends is compared with the next start, so
+    // a skipped stop read keeps the record rather than comparing start with start. The hold, the
+    // held-frame count and any pending trip are cleared. ineligibleReason is nullptr when the
+    // limit can be used.
     uint64_t StartSession(const Pointing& start, const char *ineligibleReason);
     uint64_t CurrentSession() const; // 0 before the first session
 
     // The session is inactive at once. Idempotent: the hold summary comes back only the first
     // time. A pending trip is kept so that the main thread can still report it.
     HoldSummary Deactivate();
-    // Stored separately from Deactivate so that slow pointing I/O happens after deactivation.
+    // Where the session ended, stored separately from Deactivate so that slow pointing I/O
+    // happens after deactivation. Never set means unknown.
     void SetStopPointing(const Pointing& stop);
     // Deactivate, forget the motion record and drop any pending trip. Moves authorised before
     // this are no longer recorded.
@@ -136,16 +143,18 @@ public:
     // Pre-algorithm guard. Cancel if the limit is enabled, the move's session was eligible and is
     // not the active session, or if enforcing and held; else Unchecked, with ceilingsApply set
     // when the limit is enabled and the session eligible.
-    Decision Admit(uint64_t session, Decision proto);
+    Decision Admit(int64_t tMs, uint64_t session, Decision proto);
     // Final authorisation, atomic under one lock: Cancel on the same rule as Admit, Unchecked if
     // the session is not eligible, else the endpoint test: Send (ceilingsApply = enforcing),
     // Withhold (latches the hold and stores the pending trip) or WouldTrip (limit disabled).
     Decision Check(int64_t tMs, uint64_t session, MotionVec ra, MotionVec dec, Decision proto);
-    // Commits the motion a move authorised by Admit or Check actually commanded. It is recorded
+    // Commits the motion a move authorised by Admit or Check actually commanded, at the time of
+    // that authorisation: stamped when the driver calls finish, seconds later, an opposing entry
+    // would stay in the window too long and later checks would under-count. It is recorded
     // when the move's session was eligible, even if that session has stopped since (the pulse
     // was sent), unless the record was cleared after the authorisation (disconnect, calibration
     // change, slew). Cancelled and withheld moves sent nothing and are never recorded.
-    void Record(const Decision& authorised, int64_t tMs, MotionVec m);
+    void Record(const Decision& authorised, MotionVec m);
 
     // True exactly once for the stored trip, also after its session was deactivated.
     bool TakePendingTrip(uint64_t session, uint64_t moveSeq);
@@ -163,7 +172,7 @@ private:
     bool ShouldCancelLocked(uint64_t session) const;
     HoldSummary ReleaseHoldLocked();
     void ClearRecordLocked();
-    Decision Stamp(uint64_t session, Decision d) const;
+    Decision Stamp(int64_t tMs, uint64_t session, Decision d) const;
 
     mutable std::mutex m_mutex;
     Config m_config;

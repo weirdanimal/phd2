@@ -2316,7 +2316,12 @@ void MyFrame::StartMotionSession()
     in.focalLengthMm = m_focalLength;
     in.binning = pCamera ? pCamera->GetBinning() : 0;
 
-    limiter.StartSession(MotionLimitPointing(), MotionLimit::MotionEligibility(in));
+    // The pointing is driver I/O, read only for a session the limit enforces. With the setting
+    // off nothing is read, so a record kept from such a session is not slew-checked when the
+    // limit is turned on later; an unknown pointing keeps the record, the conservative choice.
+    const char *ineligible = MotionLimit::MotionEligibility(in);
+    const bool enforcing = pGuider->GetMotionLimitConfig().enabled && ineligible == nullptr;
+    limiter.StartSession(enforcing ? MotionLimitPointing() : MotionLimit::Pointing(), ineligible);
     pMount->SetMotionScale(MotionLimit::PixelScaleArcsec(in));
 }
 

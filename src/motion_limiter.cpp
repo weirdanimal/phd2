@@ -59,10 +59,11 @@ void MotionLimiter::ClearRecordLocked()
     ++m_recordEpoch;
 }
 
-Decision MotionLimiter::Stamp(uint64_t session, Decision d) const
+Decision MotionLimiter::Stamp(int64_t tMs, uint64_t session, Decision d) const
 {
     d.session = session;
     d.recordEpoch = m_recordEpoch;
+    d.authorisedMs = tMs;
     d.algorithmsConsumed = false;
     d.limitArcsec = m_config.limitArcsec;
     d.windowSec = m_config.windowSec;
@@ -116,9 +117,8 @@ uint64_t MotionLimiter::StartSession(const Pointing& start, const char *ineligib
     ReleaseHoldLocked();
     m_tripPending = false;
 
-    // Until the next stop reports where the mount ended up, the best known position is where this
-    // session began; an unknown start leaves nothing to compare with.
-    m_stopPointing = start;
+    // Where this session ends is unknown until a stop pointing is read after it.
+    m_stopPointing = Pointing();
     return m_lastSessionId;
 }
 
@@ -164,10 +164,10 @@ void MotionLimiter::ClearRecord()
     ClearRecordLocked();
 }
 
-Decision MotionLimiter::Admit(uint64_t session, Decision proto)
+Decision MotionLimiter::Admit(int64_t tMs, uint64_t session, Decision proto)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    Decision d = Stamp(session, proto);
+    Decision d = Stamp(tMs, session, proto);
     if (ShouldCancelLocked(session))
     {
         d.verdict = Verdict::Cancel;
@@ -181,7 +181,7 @@ Decision MotionLimiter::Admit(uint64_t session, Decision proto)
 Decision MotionLimiter::Check(int64_t tMs, uint64_t session, MotionVec ra, MotionVec dec, Decision proto)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    Decision d = Stamp(session, proto);
+    Decision d = Stamp(tMs, session, proto);
 
     if (ShouldCancelLocked(session))
     {
@@ -220,14 +220,14 @@ Decision MotionLimiter::Check(int64_t tMs, uint64_t session, MotionVec ra, Motio
     return d;
 }
 
-void MotionLimiter::Record(const Decision& authorised, int64_t tMs, MotionVec m)
+void MotionLimiter::Record(const Decision& authorised, MotionVec m)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (authorised.verdict == Verdict::Cancel || authorised.verdict == Verdict::Withhold)
         return;
     if (authorised.recordEpoch != m_recordEpoch || !WasEligibleLocked(authorised.session))
         return;
-    m_record.Add(tMs, m);
+    m_record.Add(authorised.authorisedMs, m);
 }
 
 bool MotionLimiter::TakePendingTrip(uint64_t session, uint64_t moveSeq)
