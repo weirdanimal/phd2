@@ -2359,14 +2359,30 @@ static const char *MotionEndpointStr(MotionLimit::Endpoint endpoint)
     return "none";
 }
 
-// RA positive is West, Dec positive is South, in arc-seconds
+// The projected distance and the limit, with as many decimals as it takes (one at least) for the
+// projected value, which is always beyond the limit, to read larger than it
+static wxString MotionProjection(double projected, double limit)
+{
+    for (int digits = 1; digits <= 4; digits++)
+    {
+        const wxString fmt = wxString::Format("%%.%df", digits);
+        const wxString p = wxString::Format(fmt, projected);
+        const wxString l = wxString::Format(fmt, limit);
+        if (p != l)
+            return "projected " + p + " > " + l;
+    }
+    return wxString::Format("projected %.6g > %.6g", projected, limit);
+}
+
+// RA positive is West, Dec positive is South, in arc-seconds; an axis with no pulse has no direction
 static wxString MotionCheckNumbers(const MotionLimit::Decision& d, const char *pulses)
 {
-    return wxString::Format(
-        ", frame %ld, committed %.1f arc-sec (RA %.1f, Dec %.1f) in %d s, projected %.1f > %.1f, %s RA %d ms "
-        "%s, Dec %d ms %s",
-        d.frameNumber, MotionLimit::Magnitude(d.committed), d.committed.west, d.committed.south, d.windowSec, d.worstArcsec,
-        d.limitArcsec, pulses, d.raMs, MotionDirStr(d.raDir), d.decMs, MotionDirStr(d.decDir));
+    return wxString::Format(", frame %ld, committed %.1f arc-sec (RA %.1f, Dec %.1f) in %d s, ", d.frameNumber,
+                            MotionLimit::Magnitude(d.committed), d.committed.west, d.committed.south, d.windowSec) +
+        MotionProjection(d.worstArcsec, d.limitArcsec) +
+        wxString::Format(", %s RA %d ms %s, Dec %d ms %s", pulses, d.raMs,
+                         MotionDirStr(d.raMs ? d.raDir : MotionLimit::AxisDir::None), d.decMs,
+                         MotionDirStr(d.decMs ? d.decDir : MotionLimit::AxisDir::None));
 }
 
 bool MyFrame::DeliverMotionDecision(Mount *mount, const MotionLimit::Decision& d)
@@ -2375,7 +2391,7 @@ bool MyFrame::DeliverMotionDecision(Mount *mount, const MotionLimit::Decision& d
 
     if (d.verdict == MotionLimit::Verdict::WouldTrip)
     {
-        GuideLog.NotifyMotionLimit(" (disabled) would trip" + MotionCheckNumbers(d, "sent") + ", worst endpoint " +
+        GuideLog.NotifyMotionLimit(" (disabled) would trip" + MotionCheckNumbers(d, "planned") + ", worst endpoint " +
                                    MotionEndpointStr(d.worst));
         return false;
     }
