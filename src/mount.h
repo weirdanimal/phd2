@@ -39,6 +39,9 @@
 #include "guide_algorithms.h"
 #include "image_math.h"
 #include "messagebox_proxy.h"
+#include "motion_limiter.h"
+
+#include <cstdint>
 
 class BacklashComp;
 struct GuiderOffset;
@@ -146,8 +149,10 @@ struct MoveResultInfo
 {
     int amountMoved;
     bool limited;
+    // Input: when >= 0, the move is shortened to at most this many ms after the usual limits
+    int durationCeiling;
 
-    MoveResultInfo() : amountMoved(0), limited(false) { }
+    MoveResultInfo() : amountMoved(0), limited(false), durationCeiling(-1) { }
 };
 
 class MountConfigDialogCtrlSet : public ConfigDialogCtrlSet
@@ -173,6 +178,9 @@ class Mount : public wxMessageBoxProxy
     Calibration m_cal;
     double m_xRate; // rate adjusted for declination
     double m_yAngleError; // orthogonality error
+
+    MotionLimit::MotionLimiter m_motionLimiter;
+    double m_motionScale; // arc-seconds per guide-camera pixel for the current guiding session, 0 if unknown
 
 protected:
     bool m_guidingEnabled;
@@ -336,6 +344,13 @@ public:
     void GetLastCalibration(Calibration *cal) const;
     BacklashComp *GetBacklashComp() const { return m_backlashComp; }
 
+    MotionLimit::MotionLimiter& GetMotionLimiter() { return m_motionLimiter; }
+    // The motion limit only covers the primary mount when it is a scope and no AO is configured
+    bool MotionLimitApplies() const;
+    void SetMotionScale(double arcsecPerPx) { m_motionScale = arcsecPerPx; }
+    double GetMotionScale() const { return m_motionScale; }
+    void ResetGuideAlgorithms();
+
     // virtual functions -- these CAN be overridden by a subclass, which should
     // consider whether they need to call the base class functions as part of
     // their operation
@@ -446,5 +461,12 @@ inline double Mount::GetCalibrationDeclination() const
 {
     return m_calibrated ? m_cal.declination : UNKNOWN_DECLINATION;
 }
+
+// Monotonic milliseconds, the one clock for every motion-limit timestamp
+int64_t MotionLimitNowMs();
+
+// The scope pointing from the pointing source; not valid when there is no connected source that
+// reports its position, the read fails or the values are not finite
+MotionLimit::Pointing MotionLimitPointing();
 
 #endif /* MOUNT_H_INCLUDED */

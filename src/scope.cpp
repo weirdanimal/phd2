@@ -590,6 +590,40 @@ bool Scope::IsDecDrifting() const
     return m_decGuideMode == DEC_NONE;
 }
 
+MotionLimit::AxisDir Scope::AxisDirFor(GUIDE_DIRECTION direction)
+{
+    switch (direction)
+    {
+    case NORTH:
+        return MotionLimit::AxisDir::North;
+    case SOUTH:
+        return MotionLimit::AxisDir::South;
+    case EAST:
+        return MotionLimit::AxisDir::East;
+    case WEST:
+        return MotionLimit::AxisDir::West;
+    case NONE:
+        break;
+    }
+    return MotionLimit::AxisDir::None;
+}
+
+MotionLimit::DecPermit Scope::DecPermitFor(DEC_GUIDE_MODE mode)
+{
+    switch (mode)
+    {
+    case DEC_NONE:
+        return MotionLimit::DecPermit::None;
+    case DEC_NORTH:
+        return MotionLimit::DecPermit::NorthOnly;
+    case DEC_SOUTH:
+        return MotionLimit::DecPermit::SouthOnly;
+    case DEC_AUTO:
+        break;
+    }
+    return MotionLimit::DecPermit::Both;
+}
+
 Mount::MOVE_RESULT Scope::MoveAxis(GUIDE_DIRECTION direction, int duration, unsigned int moveOptions)
 {
     MOVE_RESULT result = MOVE_OK;
@@ -748,16 +782,17 @@ Mount::MOVE_RESULT Scope::MoveAxis(GUIDE_DIRECTION direction, int duration, unsi
             // Enforce dec guide mode and max duration for guide step (or deduced step) moves
             if (moveOptions & (MOVEOPT_ALGO_RESULT | MOVEOPT_ALGO_DEDUCE))
             {
-                if ((m_decGuideMode == DEC_NONE) || (direction == SOUTH && m_decGuideMode == DEC_NORTH) ||
-                    (direction == NORTH && m_decGuideMode == DEC_SOUTH))
+                const MotionLimit::AxisPulseDecision decision = MotionLimit::DecPulsePolicy(
+                    AxisDirFor(direction), duration, true, DecPermitFor(m_decGuideMode), m_maxDecDuration);
+
+                duration = decision.durationMs;
+                if (decision.suppressedByMode)
                 {
-                    duration = 0;
                     Debug.Write("duration set to 0 by GuideMode\n");
                 }
 
-                if (duration > m_maxDecDuration)
+                if (decision.limited)
                 {
-                    duration = m_maxDecDuration;
                     Debug.Write(wxString::Format("duration set to %d by maxDecDuration\n", duration));
                     limitReached = true;
                 }
@@ -782,9 +817,11 @@ Mount::MOVE_RESULT Scope::MoveAxis(GUIDE_DIRECTION direction, int duration, unsi
             // Enforce max duration for guide step (or deduced step) moves
             if (moveOptions & (MOVEOPT_ALGO_RESULT | MOVEOPT_ALGO_DEDUCE))
             {
-                if (duration > m_maxRaDuration)
+                const MotionLimit::AxisPulseDecision decision = MotionLimit::RaPulsePolicy(duration, true, m_maxRaDuration);
+
+                duration = decision.durationMs;
+                if (decision.limited)
                 {
-                    duration = m_maxRaDuration;
                     Debug.Write(wxString::Format("duration set to %d by maxRaDuration\n", duration));
                     limitReached = true;
                 }
@@ -806,6 +843,13 @@ Mount::MOVE_RESULT Scope::MoveAxis(GUIDE_DIRECTION direction, int duration, unsi
 
         case NONE:
             break;
+        }
+
+        // A caller-supplied ceiling applies after the policy and never raises the duration
+        if (moveResult && moveResult->durationCeiling >= 0 && duration > moveResult->durationCeiling)
+        {
+            duration = moveResult->durationCeiling;
+            Debug.Write(wxString::Format("duration set to %d by duration ceiling\n", duration));
         }
 
         // Actually do the guide

@@ -588,6 +588,13 @@ wxRect GuiderMultiStar::GetBoundingBox() const
     }
 }
 
+// The star is reported lost while its position is kept, so guiding resumes from the same place
+// when the hold ends
+void GuiderMultiStar::HoldForMotionLimit()
+{
+    m_primaryStar.SetError(Star::STAR_ERROR);
+}
+
 void GuiderMultiStar::InvalidateCurrentPosition(bool fullReset)
 {
     m_primaryStar.Invalidate();
@@ -1342,9 +1349,23 @@ wxString GuiderMultiStar::GetSettingsSummary() const
         s += _T("disabled");
 
     if (m_multiStarMode)
-        s += wxString::Format(_T(", Multi-star mode, list size = %d\n "), m_guideStars.size());
+        s += wxString::Format(_T(", Multi-star mode, list size = %d"), m_guideStars.size());
     else
-        s += ", Single-star mode\n";
+        s += ", Single-star mode";
+
+    MotionLimit::Config motionLimit = GetMotionLimitConfig();
+    if (motionLimit.enabled)
+        s += wxString::Format(_T(", Motion limit = %.1f arc-sec / %d s"), motionLimit.limitArcsec, motionLimit.windowSec);
+    else
+        s += _T(", Motion limit = disabled");
+    if (IsGuiding() && pMount && !pMount->GetMotionLimiter().SessionEligible())
+    {
+        std::string reason = pMount->GetMotionLimiter().IneligibleReason();
+        if (!reason.empty())
+            s += _T(" (inactive: ") + wxString(reason.c_str()) + _T(")");
+    }
+
+    s += m_multiStarMode ? _T("\n ") : _T("\n");
     return s;
 }
 
@@ -1487,6 +1508,41 @@ GuiderMultiStarConfigDialogCtrlSet::GuiderMultiStarConfigDialogCtrlSet(wxWindow 
     pEcc->Add(m_pEnableMaxEccentricity, wxSizerFlags(0).Border(wxTOP, 3));
     pEcc->Add(pMaxEcc, wxSizerFlags(0).Border(wxLEFT, 15));
 
+    wxStaticBoxSizer *pMotionLimit =
+        new wxStaticBoxSizer(wxHORIZONTAL, GetParentWindow(AD_szStarTracking), _("Guiding Motion Limit"));
+    m_pEnableMotionLimit = new wxCheckBox(GetParentWindow(AD_szStarTracking), MOTION_LIMIT_ENABLE, _("Limit guiding motion"));
+    m_pEnableMotionLimit->SetToolTip(
+        _("Check to limit how far PHD2 may move the mount by guiding in a time window. When a guide pulse would push the "
+          "net motion in the window past the limit, PHD2 withholds it and holds guiding (frames show 'Star lost - motion "
+          "limit') until guiding is restarted, the limit is turned off, or the mount is disconnected. Dithers are refused "
+          "while held. Net motion is logged even when this box is not checked. The limit is not used with an AO, or when "
+          "the focal length and pixel size are not known."));
+    GetParentWindow(AD_szStarTracking)
+        ->Bind(wxEVT_COMMAND_CHECKBOX_CLICKED, &GuiderMultiStarConfigDialogCtrlSet::OnMotionLimitEnableChecked, this,
+               MOTION_LIMIT_ENABLE);
+    width = StringWidth(_T("0000"));
+    m_pMotionLimitArcsec = pFrame->MakeSpinCtrlDouble(GetParentWindow(AD_szStarTracking), wxID_ANY, wxEmptyString,
+                                                      wxDefaultPosition, wxSize(width, -1), wxSP_ARROW_KEYS,
+                                                      Guider::kMotionLimitArcsecMin, Guider::kMotionLimitArcsecMax,
+                                                      Guider::kMotionLimitArcsecDefault, 5.0, _T("MotionLimitArcsec"));
+    m_pMotionLimitArcsec->SetDigits(0);
+    wxSizer *pLimitArcsec = MakeLabeledControl(
+        AD_szStarTracking, _("Max motion (arc-sec)"), m_pMotionLimitArcsec,
+        _("The largest net distance, in arc-seconds, that guiding may move the mount within the window. Valid range is "
+          "10-300, default is 30. If 'Limit guiding motion' is not checked then this setting is ignored."));
+    m_pMotionLimitWindow = pFrame->MakeSpinCtrlDouble(GetParentWindow(AD_szStarTracking), wxID_ANY, wxEmptyString,
+                                                      wxDefaultPosition, wxSize(width, -1), wxSP_ARROW_KEYS,
+                                                      Guider::kMotionLimitWindowMin, Guider::kMotionLimitWindowMax,
+                                                      Guider::kMotionLimitWindowDefault, 10.0, _T("MotionLimitWindow"));
+    m_pMotionLimitWindow->SetDigits(0);
+    wxSizer *pLimitWindow = MakeLabeledControl(
+        AD_szStarTracking, _("Window (s)"), m_pMotionLimitWindow,
+        _("The length of the time window, in seconds, over which net guiding motion is measured. Valid range is 20-600, "
+          "default is 60. If 'Limit guiding motion' is not checked then this setting is ignored."));
+    pMotionLimit->Add(m_pEnableMotionLimit, wxSizerFlags(0).Border(wxTOP, 3));
+    pMotionLimit->Add(pLimitArcsec, wxSizerFlags(0).Border(wxLEFT, 15));
+    pMotionLimit->Add(pLimitWindow, wxSizerFlags(0).Border(wxLEFT, 15));
+
     wxFlexGridSizer *pTrackingParams = new wxFlexGridSizer(3, 2, 8, 15);
     pTrackingParams->Add(pSearchRegion, wxSizerFlags(0).Border(wxTOP, 12));
     pTrackingParams->Add(pStarMass, wxSizerFlags(0).Border(wxLEFT, 75));
@@ -1497,6 +1553,7 @@ GuiderMultiStarConfigDialogCtrlSet::GuiderMultiStarConfigDialogCtrlSet(wxWindow 
     pTrackingParams->Add(m_pBeepForLostStarCtrl, wxSizerFlags().Border(wxTOP, 3));
     pTrackingParams->Add(dsamp, wxSizerFlags().Border(wxTOP, 3).Right());
     pTrackingParams->Add(pEcc, wxSizerFlags().Border(wxTOP, 3));
+    pTrackingParams->Add(pMotionLimit, wxSizerFlags().Border(wxLEFT, 75));
 
     AddGroup(CtrlMap, AD_szStarTracking, pTrackingParams);
 }
@@ -1518,6 +1575,12 @@ void GuiderMultiStarConfigDialogCtrlSet::LoadValues()
     m_pEnableMaxEccentricity->SetValue(eccEnabled);
     m_MaxEccentricity->Enable(eccEnabled);
     m_MaxEccentricity->SetValue(m_pGuiderMultiStar->GetAFMaxStarEccentricity());
+    const MotionLimit::Config motionLimit = m_pGuiderMultiStar->GetMotionLimitConfig();
+    m_pEnableMotionLimit->SetValue(motionLimit.enabled);
+    m_pMotionLimitArcsec->Enable(motionLimit.enabled);
+    m_pMotionLimitWindow->Enable(motionLimit.enabled);
+    m_pMotionLimitArcsec->SetValue(motionLimit.limitArcsec);
+    m_pMotionLimitWindow->SetValue(motionLimit.windowSec);
     m_pBeepForLostStarCtrl->SetValue(pFrame->GetBeepForLostStar());
     m_pUseMultiStars->SetValue(m_pGuiderMultiStar->GetMultiStarMode());
     GuiderConfigDialogCtrlSet::LoadValues();
@@ -1535,6 +1598,11 @@ void GuiderMultiStarConfigDialogCtrlSet::UnloadValues()
     m_pGuiderMultiStar->SetAutoSelDownsample(m_autoSelDownsample->GetSelection());
     m_pGuiderMultiStar->SetAFMaxStarEccentricityEnabled(m_pEnableMaxEccentricity->GetValue());
     m_pGuiderMultiStar->SetAFMaxStarEccentricity(m_MaxEccentricity->GetValue());
+    MotionLimit::Config motionLimit;
+    motionLimit.enabled = m_pEnableMotionLimit->GetValue();
+    motionLimit.limitArcsec = m_pMotionLimitArcsec->GetValue();
+    motionLimit.windowSec = wxRound(m_pMotionLimitWindow->GetValue());
+    m_pGuiderMultiStar->SetMotionLimitConfig(motionLimit);
     if (m_pBeepForLostStarCtrl->GetValue() != pFrame->GetBeepForLostStar())
         pFrame->SetBeepForLostStar(m_pBeepForLostStarCtrl->GetValue());
     m_pGuiderMultiStar->SetMultiStarMode(m_pUseMultiStars->GetValue());
@@ -1550,4 +1618,10 @@ void GuiderMultiStarConfigDialogCtrlSet::OnStarMassEnableChecked(wxCommandEvent&
 void GuiderMultiStarConfigDialogCtrlSet::OnMaxEccentricityEnableChecked(wxCommandEvent& event)
 {
     m_MaxEccentricity->Enable(event.IsChecked());
+}
+
+void GuiderMultiStarConfigDialogCtrlSet::OnMotionLimitEnableChecked(wxCommandEvent& event)
+{
+    m_pMotionLimitArcsec->Enable(event.IsChecked());
+    m_pMotionLimitWindow->Enable(event.IsChecked());
 }

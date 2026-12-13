@@ -144,6 +144,9 @@ generate_doc_targets(
 # PEC Guider, Max Planck Institute for Intelligent Systems, Tuebingen, Germany.
 add_subdirectory(contributions/MPI_IS_gaussian_process tmp_gaussian_process)
 
+# Unit tests for the pure (wx-free) parts of PHD2
+add_subdirectory(tests)
+
 
 
 #################################################################################
@@ -335,6 +338,11 @@ set(guiding_SRC
   ${phd_src_dir}/guider_multistar.h
   ${phd_src_dir}/guider.cpp
   ${phd_src_dir}/guider.h
+  ${phd_src_dir}/guide_motion_limit.h
+  ${phd_src_dir}/motion_limiter.cpp
+  ${phd_src_dir}/motion_limiter.h
+  ${phd_src_dir}/pulse_policy.h
+  ${phd_src_dir}/settle_gate.h
   ${phd_src_dir}/guiders.h
   ${phd_src_dir}/zfilterfactory.cpp
   ${phd_src_dir}/zfilterfactory.h

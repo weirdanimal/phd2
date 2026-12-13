@@ -67,11 +67,15 @@ public:
     wxSpinCtrlDouble *m_MaxHFD;
     wxCheckBox *m_pEnableMaxEccentricity;
     wxSpinCtrlDouble *m_MaxEccentricity;
+    wxCheckBox *m_pEnableMotionLimit;
+    wxSpinCtrlDouble *m_pMotionLimitArcsec;
+    wxSpinCtrlDouble *m_pMotionLimitWindow;
 
     virtual void LoadValues();
     virtual void UnloadValues();
     void OnStarMassEnableChecked(wxCommandEvent& event);
     void OnMaxEccentricityEnableChecked(wxCommandEvent& event);
+    void OnMotionLimitEnableChecked(wxCommandEvent& event);
     void OnMultiStarChecked(wxCommandEvent& evt);
 };
 
@@ -144,6 +148,7 @@ public:
                                                       BrainCtrlIdMap& CtrlMap) override;
 
     void LoadProfileSettings() override;
+    void HoldForMotionLimit() override;
 
 private:
     bool IsValidLockPosition(const PHD_Point& pt) final;

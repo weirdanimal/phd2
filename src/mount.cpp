@@ -39,6 +39,8 @@
 #include "gaussian_process_guider.h"
 
 #include <wx/tokenzr.h>
+#include <chrono>
+#include <cmath>
 #include <cstdarg>
 
 enum
@@ -862,6 +864,8 @@ Mount::Mount()
     m_lastStep.mount = this;
     m_lastStep.frameNumber = -1; // invalidate
 
+    m_motionScale = 0.0;
+
     ClearCalibration();
 
 #ifdef TEST_TRANSFORMS
@@ -975,9 +979,83 @@ void Mount::LogGuideStepInfo()
     m_lastStep.frameNumber = -1; // invalidate
 }
 
+static bool DecRateUsable(double rate)
+{
+    return MotionLimit::CalibratedRateUsable(rate, CALIBRATION_RATE_UNCALIBRATED);
+}
+
+// Sky motion of a pulse in arc-seconds, west and south positive
+static MotionLimit::MotionVec PulseMotion(GUIDE_DIRECTION direction, int durationMs, double ratePxPerMs, double arcsecPerPx)
+{
+    return MotionLimit::AxisMotion(Scope::AxisDirFor(direction), durationMs, ratePxPerMs, arcsecPerPx);
+}
+
+// The pulse pair a guide step or deduced move would issue, worked out from copies of the requests
+// and from the settings Scope::MoveAxis reads, without sending anything or changing backlash state.
+// The mount must be a Scope.
+static MotionLimit::PulsePairPreview PreviewMovePulses(const Mount *mount, unsigned int moveOptions, GUIDE_DIRECTION xDirection,
+                                                       int requestedXAmount, GUIDE_DIRECTION yDirection, double yDistance)
+{
+    const Scope *scope = static_cast<const Scope *>(mount);
+    const BacklashComp *blc = mount->GetBacklashComp();
+
+    MotionLimit::PreviewInputs in;
+    in.raMs = requestedXAmount;
+    in.raDir = Scope::AxisDirFor(xDirection);
+    in.decMs = ROUND(fabs(yDistance / mount->yRate()));
+    in.decDir = Scope::AxisDirFor(yDirection);
+    in.yDistance = yDistance; // positive is South, the same sign that chose yDirection
+    in.guideOutputEnabled = mount->GetGuidingEnabled();
+    in.maxRaMs = scope->GetMaxRaDuration();
+    in.maxDecMs = scope->GetMaxDecDuration();
+    in.permit = Scope::DecPermitFor(scope->GetDecGuideMode());
+    in.useBlc = blc && (moveOptions & MOVEOPT_USE_BLC) != 0;
+    in.blcActive = blc && blc->IsEnabled();
+    in.blcPulseMs = blc ? blc->GetBacklashPulseWidth() : 0;
+    in.blcLastDir = blc ? Scope::AxisDirFor(blc->GetLastDirection()) : MotionLimit::AxisDir::None;
+    in.raRatePxPerMs = mount->xRate();
+    in.decRatePxPerMs = mount->yRate();
+    in.decCalibrated = DecRateUsable(mount->yRate());
+    in.arcsecPerPx = mount->GetMotionScale();
+    return MotionLimit::PreviewPulsePair(in);
+}
+
 Mount::MOVE_RESULT Mount::MoveOffset(GuiderOffset *ofs, unsigned int moveOptions)
 {
     MOVE_RESULT result = MOVE_OK;
+
+    // How the motion limit treats this move. Calibration and manual moves, and every mount the
+    // limit does not cover, run exactly as before.
+    enum class MotionMove
+    {
+        Untracked,
+        Recovery, // recorded, never checked
+        Unrecorded, // measurement mode or guide output off: neither checked nor recorded
+        Checked // guide step or deduced move
+    };
+    MotionMove motionMove = MotionMove::Untracked;
+    if (MotionLimitApplies() && (moveOptions & MOVEOPT_MANUAL) == 0)
+    {
+        if (moveOptions == MOVEOPTS_RECOVERY_MOVE)
+            motionMove = MotionMove::Recovery;
+        else if (moveOptions & (MOVEOPT_ALGO_RESULT | MOVEOPT_ALGO_DEDUCE))
+            motionMove =
+                pFrame->pGuider->IsMeasurementMode() || !GetGuidingEnabled() ? MotionMove::Unrecorded : MotionMove::Checked;
+    }
+
+    const uint64_t motionSession = ofs->motion.session;
+    if (motionMove != MotionMove::Untracked)
+    {
+        // Every return path, including early returns and errors, then carries a verdict. A move left
+        // over from a stopped session, or any move while held, is dropped before it can reach the
+        // guide algorithms, the backlash tracking or the mount.
+        ofs->motion = m_motionLimiter.Admit(MotionLimitNowMs(), motionSession, ofs->motion);
+        if (ofs->motion.verdict == MotionLimit::Verdict::Cancel)
+        {
+            Debug.Write("MotionLimit: move cancelled before the guide algorithms\n");
+            return result;
+        }
+    }
 
     try
     {
@@ -1036,9 +1114,55 @@ Mount::MOVE_RESULT Mount::MoveOffset(GuiderOffset *ofs, unsigned int moveOptions
 
         int requestedXAmount = ROUND(fabs(xDistance / m_xRate));
         MoveResultInfo xMoveResult;
+        MoveResultInfo yMoveResult;
+        int decCeiling = -1;
+
+        if (motionMove == MotionMove::Unrecorded && ofs->motion.ceilingsApply)
+        {
+            // While enforcing, an unchecked algorithm move may never become a live pulse: guide
+            // output can be enabled again between this check and the driver call.
+            xMoveResult.durationCeiling = 0;
+            decCeiling = 0;
+        }
+
+        if (motionMove == MotionMove::Checked)
+        {
+            const MotionLimit::PulsePairPreview preview =
+                PreviewMovePulses(this, moveOptions, xDirection, requestedXAmount, yDirection, yDistance);
+
+            MotionLimit::Decision proto = ofs->motion;
+            proto.raMs = preview.raMs;
+            proto.raDir = preview.raDir;
+            proto.decMs = preview.decMs;
+            proto.decDir = preview.decDir;
+            ofs->motion = m_motionLimiter.Check(MotionLimitNowMs(), motionSession, preview.ra, preview.dec, proto);
+
+            if (ofs->motion.verdict == MotionLimit::Verdict::Cancel)
+            {
+                // the session ended while the guide algorithms ran; they consumed a result that is
+                // never sent
+                ofs->motion.algorithmsConsumed = true;
+                Debug.Write("MotionLimit: move cancelled after the guide algorithms\n");
+                return result;
+            }
+            if (ofs->motion.verdict == MotionLimit::Verdict::Withhold)
+            {
+                // nothing is sent, no backlash state is committed and no guide step is published
+                Debug.Write(
+                    wxString::Format("MotionLimit: withheld RA %d ms, Dec %d ms\n", ofs->motion.raMs, ofs->motion.decMs));
+                return result;
+            }
+            // while enforcing, the accepted pulses are caps: a setting changed since the preview
+            // can shorten a pulse but never lengthen it
+            if (ofs->motion.ceilingsApply)
+            {
+                xMoveResult.durationCeiling = ofs->motion.raMs;
+                decCeiling = ofs->motion.decMs;
+            }
+        }
+
         result = MoveAxis(xDirection, requestedXAmount, moveOptions, &xMoveResult);
 
-        MoveResultInfo yMoveResult;
         if (result != MOVE_ERROR_SLEWING && result != MOVE_ERROR_AO_LIMIT_REACHED)
         {
             int requestedYAmount = ROUND(fabs(yDistance / m_cal.yRate));
@@ -1046,7 +1170,20 @@ Mount::MOVE_RESULT Mount::MoveOffset(GuiderOffset *ofs, unsigned int moveOptions
             if (m_backlashComp)
                 m_backlashComp->ApplyBacklashComp(moveOptions, yDistance, &requestedYAmount);
 
+            yMoveResult.durationCeiling = decCeiling;
+
             result = MoveAxis(yDirection, requestedYAmount, moveOptions, &yMoveResult);
+        }
+
+        if (motionMove == MotionMove::Checked || motionMove == MotionMove::Recovery)
+        {
+            // what was commanded, including backlash pulses and clipping; a failed pulse moved 0. It
+            // is recorded at the time the move was authorised.
+            const double scale = GetMotionScale();
+            const double decRate = DecRateUsable(m_cal.yRate) ? m_cal.yRate : 0.0;
+            m_motionLimiter.Record(ofs->motion,
+                                   PulseMotion(xDirection, xMoveResult.amountMoved, m_xRate, scale) +
+                                       PulseMotion(yDirection, yMoveResult.amountMoved, decRate, scale));
         }
 
         // Record the info about the guide step. The info will be picked up back in the main UI thread.
@@ -1537,6 +1674,8 @@ bool Mount::IsCalibrated() const
 void Mount::ClearCalibration()
 {
     m_calibrated = false;
+    // recorded motion was measured against the old calibration
+    m_motionLimiter.ClearRecord();
     if (pFrame)
         pFrame->UpdateStatusBarCalibrationStatus();
 }
@@ -1573,6 +1712,8 @@ void Mount::SetCalibration(const Calibration& cal)
                                    degrees(m_cal.xAngle), degrees(m_yAngleError)));
 
     m_calibrated = true;
+    // recorded motion was measured against the old calibration
+    m_motionLimiter.ClearRecord();
 
     if (pFrame)
         pFrame->UpdateStatusBarCalibrationStatus();
@@ -1663,6 +1804,40 @@ inline static GuideParity guide_parity(int val)
     default:
         return GUIDE_PARITY_UNKNOWN;
     }
+}
+
+bool Mount::MotionLimitApplies() const
+{
+    return this == pMount && pSecondaryMount == nullptr && !IsStepGuider();
+}
+
+void Mount::ResetGuideAlgorithms()
+{
+    if (m_pXGuideAlgorithm)
+        m_pXGuideAlgorithm->reset();
+    if (m_pYGuideAlgorithm)
+        m_pYGuideAlgorithm->reset();
+}
+
+int64_t MotionLimitNowMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+MotionLimit::Pointing MotionLimitPointing()
+{
+    MotionLimit::Pointing p;
+    if (pPointingSource && pPointingSource->IsConnected() && pPointingSource->CanReportPosition())
+    {
+        double ra, dec, lst;
+        if (!pPointingSource->GetCoordinates(&ra, &dec, &lst) && std::isfinite(ra) && std::isfinite(dec))
+        {
+            p.valid = true;
+            p.raHours = ra;
+            p.decDeg = dec;
+        }
+    }
+    return p;
 }
 
 void Mount::NotifyGuidingStarted()
@@ -1863,6 +2038,30 @@ bool Mount::Connect()
 bool Mount::Disconnect()
 {
     m_connected = false;
+
+    MotionLimit::HoldSummary held = m_motionLimiter.Disconnect();
+    if (held.wasHeld)
+    {
+        // An INDI mount can disconnect on its client thread; the guide log and the guider belong to
+        // the main thread. By the time this runs a newer session may have started, or this mount may
+        // have been replaced; the release then belongs to nothing current and is left alone.
+        const MotionLimit::MotionLimiter *limiter = &m_motionLimiter;
+        PhdApp::ExecInMainThread(
+            [held, limiter]()
+            {
+                if (!pMount || &pMount->GetMotionLimiter() != limiter ||
+                    pMount->GetMotionLimiter().CurrentSession() != held.session)
+                    return;
+                GuideLog.NotifyMotionLimit(
+                    wxString::Format(" hold ended (mount disconnected) after %d frames", held.heldFrames));
+                if (pFrame && pFrame->pGuider)
+                {
+                    // the lock position did not shift while held; restart the shift from where it is now
+                    pFrame->pGuider->RebaseLockShiftClock();
+                    pFrame->pGuider->ClearDitherRecenter();
+                }
+            });
+    }
 
     if (pFrame)
         pFrame->UpdateStatusBarCalibrationStatus();

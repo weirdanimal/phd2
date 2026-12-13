@@ -1069,6 +1069,14 @@ static void set_lock_position(JObj& response, const json_value *params)
 
     VERIFY_GUIDER(response);
 
+    // Finding the star again would report guiding as locked while the hold continues. An exact
+    // lock position finds no star and is allowed.
+    if (!exact && MotionLimitHeld())
+    {
+        response << jrpc_error(1, "motion limit hold");
+        return;
+    }
+
     bool error;
 
     if (exact)

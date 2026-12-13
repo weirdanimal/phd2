@@ -35,6 +35,8 @@
 #ifndef PHDCONTROL_H
 #define PHDCONTROL_H
 
+#include "settle_gate.h"
+
 struct SettleParams
 {
     double tolerancePx; // settle threshold, pixels
@@ -60,6 +62,11 @@ public:
 
     static void AbortController(const wxString& reason);
     static void UpdateControllerState();
+    // Every completed primary-mount move that carries a move number, whatever its verdict. A
+    // settle success waiting for that move succeeds, or fails if the move was withheld or cancelled.
+    static void OnMoveDecided(uint64_t moveSeq, MotionLimit::MoveOutcome outcome);
+    // The motion limit tripped: a settle in progress fails unless it waits for a move.
+    static void OnMotionLimitTrip();
     static void OnAppInit();
     static void OnAppExit();
 

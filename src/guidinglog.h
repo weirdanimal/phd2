@@ -159,6 +159,7 @@ public:
     void NotifySetLockPosition(Guider *guider);
     void NotifyLockShiftParams(const LockPosShiftParams& shiftParams, const PHD_Point& cameraRate);
     void NotifySettlingStateChange(const wxString& msg);
+    void NotifyMotionLimit(const wxString& detail);
     void NotifyGACompleted();
     void NotifyGAResult(const wxString& msg);
     void NotifyManualGuide(const Mount *whichMount, int direction, int duration);

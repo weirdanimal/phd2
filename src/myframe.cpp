@@ -45,6 +45,7 @@
 #include "Refine_DefMap.h"
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 
 #include <wx/filesys.h>
@@ -216,6 +217,8 @@ MyFrame::MyFrame()
     m_mgr.SetManagedWindow(this);
 
     m_frameCounter = 0;
+    m_primaryMoveSeq = 0;
+    m_primaryMoveFrame = 0;
     m_pPrimaryWorkerThread = nullptr;
     StartWorkerThread(m_pPrimaryWorkerThread);
     m_pSecondaryWorkerThread = nullptr;
@@ -1700,7 +1703,9 @@ void MyFrame::OnRequestMountMove(wxCommandEvent& evt)
 
 void MyFrame::OnStatusBarTimerEvent(wxTimerEvent& evt)
 {
-    if (pGuider->IsGuiding())
+    if (pGuider->IsGuiding() && MotionLimitHeld())
+        m_statusbar->StatusMsg(_("Star lost - motion limit"));
+    else if (pGuider->IsGuiding())
         m_statusbar->StatusMsg(_("Guiding"));
     else if (CaptureActive)
         m_statusbar->StatusMsg(_("Looping"));
@@ -1738,6 +1743,11 @@ void MyFrame::ScheduleExposure()
 
 void MyFrame::SchedulePrimaryMove(Mount *mount, const GuiderOffset& ofs, unsigned int moveOptions)
 {
+    SchedulePrimaryMove(mount, ofs, moveOptions, false);
+}
+
+void MyFrame::SchedulePrimaryMove(Mount *mount, const GuiderOffset& ofs, unsigned int moveOptions, bool lossAlreadyReported)
+{
     Debug.Write(wxString::Format("SchedulePrimaryMove(%p, x=%.2f, y=%.2f, opts=%u)\n", mount, ofs.cameraOfs.X, ofs.cameraOfs.Y,
                                  moveOptions));
 
@@ -1750,7 +1760,22 @@ void MyFrame::SchedulePrimaryMove(Mount *mount, const GuiderOffset& ofs, unsigne
         mount->IncrementRequestCount();
 
     assert(m_pPrimaryWorkerThread);
-    m_pPrimaryWorkerThread->EnqueueWorkerThreadMoveRequest(mount, ofs, moveOptions);
+
+    if (!mount->MotionLimitApplies())
+    {
+        m_pPrimaryWorkerThread->EnqueueWorkerThreadMoveRequest(mount, ofs, moveOptions);
+        return;
+    }
+
+    // tag the move so the worker thread can tell which guiding session and frame it belongs to
+    GuiderOffset tagged = ofs;
+    tagged.motion = MotionLimit::Decision();
+    tagged.motion.session = mount->GetMotionLimiter().CurrentSession();
+    tagged.motion.moveSeq = ++m_primaryMoveSeq;
+    tagged.motion.frameNumber = m_frameCounter;
+    tagged.motion.lossAlreadyReported = lossAlreadyReported;
+    m_primaryMoveFrame = m_frameCounter;
+    m_pPrimaryWorkerThread->EnqueueWorkerThreadMoveRequest(mount, tagged, moveOptions);
 }
 
 void MyFrame::ScheduleSecondaryMove(Mount *mount, const GuiderOffset& ofs, unsigned int moveOptions)
@@ -1907,6 +1932,11 @@ bool MyFrame::StopCapturing()
         if (m_exposurePending)
         {
             m_pPrimaryWorkerThread->RequestStop();
+            // StopGuiding is deferred until the pending exposure completes; end the motion-limit
+            // session now so that guiding stops as soon as the stop is accepted. Ending it does no
+            // driver I/O; any pointing read waits for StopGuiding, after the stop request above.
+            if (pGuider->IsGuiding())
+                pGuider->DeactivateMotionSession();
             finished = false;
         }
         else
@@ -2261,6 +2291,168 @@ bool MyFrame::SetDitherRaOnly(bool ditherRaOnly)
     return bError;
 }
 
+void MyFrame::StartMotionSession()
+{
+    if (!pMount)
+        return;
+
+    MotionLimit::MotionLimiter& limiter = pMount->GetMotionLimiter();
+    limiter.Configure(pGuider->GetMotionLimitConfig());
+
+    if (!pMount->MotionLimitApplies())
+    {
+        // the session is ineligible, so it never records, checks or cancels; it lets the guide-log
+        // header say why the limit is inactive. No pointing is read for a mount the limit cannot cover.
+        limiter.StartSession(MotionLimit::Pointing(), "AO configured");
+        return;
+    }
+
+    MotionLimit::EligibilityInputs in;
+    in.aoConfigured = false;
+    in.raCalibrated =
+        pMount->IsCalibrated() && MotionLimit::CalibratedRateUsable(pMount->MountCal().xRate, CALIBRATION_RATE_UNCALIBRATED);
+    in.raRatePxPerMs = pMount->xRate();
+    in.cameraPresent = pCamera != nullptr;
+    in.pixelSizeUm = pCamera ? pCamera->GetCameraPixelSize() : 0.0;
+    in.focalLengthMm = m_focalLength;
+    in.binning = pCamera ? pCamera->GetBinning() : 0;
+
+    // The pointing is driver I/O, read only for a session the limit enforces. With the setting
+    // off nothing is read, so a record kept from such a session is not slew-checked when the
+    // limit is turned on later: an unknown pointing keeps the record until its entries age out of
+    // the window, even across a real slew. The record is signed, so kept motion in the same
+    // direction as later corrections makes the limit trip sooner, and kept motion in the opposite
+    // direction makes it trip later.
+    const char *ineligible = MotionLimit::MotionEligibility(in);
+    const bool enforcing = pGuider->GetMotionLimitConfig().enabled && ineligible == nullptr;
+    limiter.StartSession(enforcing ? MotionLimitPointing() : MotionLimit::Pointing(), ineligible);
+    pMount->SetMotionScale(MotionLimit::PixelScaleArcsec(in));
+}
+
+bool MotionLimitHeld()
+{
+    return pMount && pMount->MotionLimitApplies() && pMount->GetMotionLimiter().IsHeld();
+}
+
+static const char *MotionDirStr(MotionLimit::AxisDir dir)
+{
+    switch (dir)
+    {
+    case MotionLimit::AxisDir::West:
+        return "W";
+    case MotionLimit::AxisDir::East:
+        return "E";
+    case MotionLimit::AxisDir::North:
+        return "N";
+    case MotionLimit::AxisDir::South:
+        return "S";
+    case MotionLimit::AxisDir::None:
+        break;
+    }
+    return "-";
+}
+
+static const char *MotionEndpointStr(MotionLimit::Endpoint endpoint)
+{
+    switch (endpoint)
+    {
+    case MotionLimit::Endpoint::Ra:
+        return "RA";
+    case MotionLimit::Endpoint::Dec:
+        return "Dec";
+    case MotionLimit::Endpoint::Both:
+        return "both";
+    case MotionLimit::Endpoint::None:
+        break;
+    }
+    return "none";
+}
+
+// The projected distance and the limit, with as many decimals as it takes (one at least) for the
+// projected value, which is always beyond the limit, to read larger than it
+static wxString MotionProjection(double projected, double limit)
+{
+    for (int digits = 1; digits <= 4; digits++)
+    {
+        const wxString fmt = wxString::Format("%%.%df", digits);
+        const wxString p = wxString::Format(fmt, projected);
+        const wxString l = wxString::Format(fmt, limit);
+        if (p != l)
+            return "projected " + p + " > " + l;
+    }
+    // enough significant digits that two different doubles never print the same
+    const wxString fmt = wxString::Format("projected %%.%dg > %%.%dg", std::numeric_limits<double>::max_digits10,
+                                          std::numeric_limits<double>::max_digits10);
+    return wxString::Format(fmt, projected, limit);
+}
+
+// RA positive is West, Dec positive is South, in arc-seconds; an axis with no pulse has no direction
+static wxString MotionCheckNumbers(const MotionLimit::Decision& d, const char *pulses)
+{
+    return wxString::Format(", frame %ld, committed %.1f arc-sec (RA %.1f, Dec %.1f) in %d s, ", d.frameNumber,
+                            MotionLimit::Magnitude(d.committed), d.committed.west, d.committed.south, d.windowSec) +
+        MotionProjection(d.worstArcsec, d.limitArcsec) +
+        wxString::Format(", %s RA %d ms %s, Dec %d ms %s", pulses, d.raMs,
+                         MotionDirStr(d.raMs ? d.raDir : MotionLimit::AxisDir::None), d.decMs,
+                         MotionDirStr(d.decMs ? d.decDir : MotionLimit::AxisDir::None));
+}
+
+bool MyFrame::DeliverMotionDecision(Mount *mount, const MotionLimit::Decision& d)
+{
+    MotionLimit::MotionLimiter& limiter = mount->GetMotionLimiter();
+
+    if (d.verdict == MotionLimit::Verdict::WouldTrip)
+    {
+        GuideLog.NotifyMotionLimit(" (disabled) would trip" + MotionCheckNumbers(d, "planned") + ", worst endpoint " +
+                                   MotionEndpointStr(d.worst));
+        return false;
+    }
+
+    if (d.verdict == MotionLimit::Verdict::Cancel && d.algorithmsConsumed)
+    {
+        // The session ended after the algorithms consumed this frame, so they hold a correction
+        // that was never sent. A completion from an earlier session must not disturb a newer one.
+        if (d.session == limiter.CurrentSession())
+            mount->ResetGuideAlgorithms();
+        return false;
+    }
+
+    if (d.verdict != MotionLimit::Verdict::Withhold)
+        return false;
+
+    // The algorithms already consumed the withheld result, so their state no longer matches what
+    // the mount did. A completion from an earlier session must not disturb a newer one.
+    if (d.session == limiter.CurrentSession())
+        mount->ResetGuideAlgorithms();
+
+    if (!limiter.TakePendingTrip(d.session, d.moveSeq))
+    {
+        // the setting was turned off, the mount disconnected or a new session started; the release
+        // already cleared the recentre and rebased the lock shift
+        GuideLog.NotifyMotionLimit(wxString::Format(" trip discarded (limit released), frame %ld", d.frameNumber));
+        return false;
+    }
+
+    GuideLog.NotifyMotionLimit(MotionCheckNumbers(d, "withheld") + ", holding, worst endpoint " + MotionEndpointStr(d.worst));
+    Debug.Write(wxString::Format("MotionLimit: trip on frame %ld, session %llu, move %llu\n", d.frameNumber,
+                                 static_cast<unsigned long long>(d.session), static_cast<unsigned long long>(d.moveSeq)));
+    pGuider->ClearDitherRecenter();
+
+    if (pGuider->IsGuiding())
+    {
+        pGuider->HoldForMotionLimit();
+        // a frame the lost-star path reported has already beeped
+        if (!d.lossAlreadyReported)
+        {
+            pGuider->ReportMotionLimitFrame(d.frameNumber);
+            if (GetBeepForLostStar())
+                wxBell();
+        }
+    }
+
+    return true;
+}
+
 void MyFrame::NotifyGuidingStarted()
 {
     StatusMsg(_("Guiding"));
@@ -2273,6 +2465,10 @@ void MyFrame::NotifyGuidingStarted()
         pMount->NotifyGuidingStarted();
     if (pSecondaryMount)
         pSecondaryMount->NotifyGuidingStarted();
+
+    // a hold still waiting for an outstanding move is logged before the new guiding section starts
+    pGuider->LogMotionHoldEnded();
+    StartMotionSession();
 
     GuideLog.GuidingStarted();
     EvtServer.NotifyGuidingStarted();
@@ -2287,6 +2483,8 @@ void MyFrame::NotifyGuidingStopped()
         pMount->NotifyGuidingStopped();
     if (pSecondaryMount)
         pSecondaryMount->NotifyGuidingStopped();
+
+    pGuider->LogMotionHoldEnded();
 
     EvtServer.NotifyGuidingStopped();
     GuideLog.GuidingStopped();

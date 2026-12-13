@@ -629,6 +629,24 @@ void MyFrame::OnMoveComplete(wxThreadEvent& event_)
 
         Mount::MOVE_RESULT moveResult = event.result;
 
+        // before the guide step is published and before a deferred guiding-stopped notification
+        // closes the guide-log section, so a trip is always logged inside its section
+        bool tripTaken = DeliverMotionDecision(mount, event.motion);
+
+        // every numbered primary-mount move resolves a settle that waits for it, whatever its
+        // verdict; a trip fails a settle that is not waiting for a move
+        if (event.motion.moveSeq != 0)
+        {
+            if (tripTaken)
+                PhdController::OnMotionLimitTrip();
+            MotionLimit::MoveOutcome outcome = MotionLimit::MoveOutcome::Completed;
+            if (event.motion.verdict == MotionLimit::Verdict::Withhold)
+                outcome = MotionLimit::MoveOutcome::Withheld;
+            else if (event.motion.verdict == MotionLimit::Verdict::Cancel)
+                outcome = MotionLimit::MoveOutcome::Cancelled;
+            PhdController::OnMoveDecided(event.motion.moveSeq, outcome);
+        }
+
         mount->LogGuideStepInfo();
 
         // deliver the outstanding GuidingStopped notification if this is a late-arriving
