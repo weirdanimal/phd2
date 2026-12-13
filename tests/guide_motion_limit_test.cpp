@@ -123,6 +123,34 @@ TEST(CheckPairEndpoints, LimitIsInclusive)
     EXPECT_TRUE(c.within);
 }
 
+TEST(CheckPairEndpoints, NonFiniteMotionIsNeverWithin)
+{
+    const MotionVec zero = Vec(0, 0);
+    const MotionVec nanVec = Vec(kNaN, 0);
+    const MotionVec infVec = Vec(kInf, 0);
+
+    EndpointCheck c = CheckPairEndpoints(zero, nanVec, zero, 30);
+    EXPECT_FALSE(c.within);
+    EXPECT_EQ(c.worstArcsec, kInf);
+    EXPECT_EQ(c.worst, Endpoint::Ra);
+
+    c = CheckPairEndpoints(zero, zero, nanVec, 30);
+    EXPECT_FALSE(c.within);
+    EXPECT_EQ(c.worstArcsec, kInf);
+    EXPECT_EQ(c.worst, Endpoint::Dec);
+
+    c = CheckPairEndpoints(nanVec, zero, zero, 30);
+    EXPECT_FALSE(c.within);
+    EXPECT_EQ(c.worstArcsec, kInf);
+
+    c = CheckPairEndpoints(zero, infVec, zero, 30);
+    EXPECT_FALSE(c.within);
+    EXPECT_EQ(c.worstArcsec, kInf);
+    EXPECT_EQ(c.worst, Endpoint::Ra);
+
+    EXPECT_FALSE(CheckPairEndpoints(zero, zero, zero, kNaN).within);
+}
+
 TEST(SkySeparation, WrapsAcrossZeroHoursRa)
 {
     EXPECT_NEAR(SkySeparationDeg(23.99, 0, 0.01, 0), 0.3, 1e-4);

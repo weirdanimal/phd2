@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <utility>
 
 namespace MotionLimit
@@ -98,7 +99,8 @@ struct EndpointCheck
 
 // A correction pair is an RA half and a Dec half that may be issued in either order or alone, so
 // the guide position can end at net+ra, net+dec or net+ra+dec. The pair is acceptable only if all
-// three stay within limitArcsec (inclusive) of the start.
+// three stay within limitArcsec (inclusive) of the start. A non-finite motion or limit is never
+// within: the check must refuse rather than pass what it cannot measure.
 inline EndpointCheck CheckPairEndpoints(MotionVec net, MotionVec ra, MotionVec dec, double limitArcsec)
 {
     const MotionVec raOnly = net + ra;
@@ -116,14 +118,16 @@ inline EndpointCheck CheckPairEndpoints(MotionVec net, MotionVec ra, MotionVec d
     };
     for (const auto& e : endpoints)
     {
-        const double mag = Magnitude(e.second);
+        // A non-finite endpoint is infinitely far: every comparison with NaN is false, so it
+        // must be mapped explicitly or it would pass as "within".
+        const double mag = IsFinite(e.second) ? Magnitude(e.second) : std::numeric_limits<double>::infinity();
         if (mag > c.worstArcsec)
         {
             c.worstArcsec = mag;
             c.worst = e.first;
         }
     }
-    c.within = c.worstArcsec <= limitArcsec;
+    c.within = std::isfinite(limitArcsec) && c.worstArcsec <= limitArcsec;
     return c;
 }
 
