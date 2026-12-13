@@ -2319,7 +2319,10 @@ void MyFrame::StartMotionSession()
 
     // The pointing is driver I/O, read only for a session the limit enforces. With the setting
     // off nothing is read, so a record kept from such a session is not slew-checked when the
-    // limit is turned on later; an unknown pointing keeps the record, the conservative choice.
+    // limit is turned on later: an unknown pointing keeps the record until its entries age out of
+    // the window, even across a real slew. The record is signed, so kept motion in the same
+    // direction as later corrections makes the limit trip sooner, and kept motion in the opposite
+    // direction makes it trip later.
     const char *ineligible = MotionLimit::MotionEligibility(in);
     const bool enforcing = pGuider->GetMotionLimitConfig().enabled && ineligible == nullptr;
     limiter.StartSession(enforcing ? MotionLimitPointing() : MotionLimit::Pointing(), ineligible);
