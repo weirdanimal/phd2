@@ -1,3 +1,6 @@
 TAGS
 /tmp*
 /.vscode
+
+# Backlog workflow scratch
+.temp/
