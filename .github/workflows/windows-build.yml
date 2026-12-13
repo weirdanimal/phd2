@@ -5,7 +5,7 @@ name: Windows Build
 
 on:
   push:
-    branches: [autofind-eccentricity]
+    branches: [autofind-eccentricity, develop]
   workflow_dispatch:
 
 permissions:
