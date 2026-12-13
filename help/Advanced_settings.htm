@@ -352,7 +352,23 @@ guiding on a star that has already been selected is not affected.
 which you can use to choose a value: set it below the value reported
 for the object you want to avoid but above the values reported for
 real stars. &nbsp;If real stars are being rejected because of trailing,
-poor focus or optical aberrations, increase the value.</li><li>'<a name="Multi-Star_Option"></a>Use multiple stars' - determines whether PHD2 will use more than one star for guiding. &nbsp;See&nbsp;<a href="Basic_use.htm#Multi-star_guiding"></a><a href="Basic_use.htm#Multi-star_Guiding">Multi-star Guiding</a> for details.</li><li>'Auto-selection frame downsample' - can
+poor focus or optical aberrations, increase the value.</li><li>'Limit guiding motion',
+'Max motion (arc-sec)' and 'Window (s)': when 'Limit guiding motion' is
+checked, PHD2 caps how far guiding may move the mount within a sliding
+time window. &nbsp;'Max motion' is the largest net distance, in
+arc-seconds, the mount may be moved within the window (range 10 to 300,
+default 30), and 'Window' is the length of the window in seconds (range
+20 to 600, default 60); both are used only when the box is checked.
+&nbsp;When a pair of guide pulses would push the net guiding motion in
+the window past the limit, PHD2 withholds the pulses and holds guiding:
+no further corrections are sent, and frames are shown as 'Star lost -
+motion limit'. &nbsp;The hold lasts until guiding is restarted, the
+limit is turned off, or the mount is disconnected. &nbsp;While guiding
+is held, dither requests are refused and settling fails with the
+message 'motion limit hold'. &nbsp;The limit is not used with an AO, or
+when the focal length and pixel size are not known, because the motion
+cannot then be measured in arc-seconds. &nbsp;Net guiding motion is
+written to the logs even when the box is not checked.</li><li>'<a name="Multi-Star_Option"></a>Use multiple stars' - determines whether PHD2 will use more than one star for guiding. &nbsp;See&nbsp;<a href="Basic_use.htm#Multi-star_guiding"></a><a href="Basic_use.htm#Multi-star_Guiding">Multi-star Guiding</a> for details.</li><li>'Auto-selection frame downsample' - can
 be used in unusual situations where PHD2 guide star auto-selection is
 not recognizing misshapen stars. &nbsp;If this happens, you can try
 values greater than 1 to improve the chances of recognizing such stars.
