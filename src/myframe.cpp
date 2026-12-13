@@ -45,6 +45,7 @@
 #include "Refine_DefMap.h"
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 
 #include <wx/filesys.h>
@@ -2376,7 +2377,10 @@ static wxString MotionProjection(double projected, double limit)
         if (p != l)
             return "projected " + p + " > " + l;
     }
-    return wxString::Format("projected %.6g > %.6g", projected, limit);
+    // enough significant digits that two different doubles never print the same
+    const wxString fmt = wxString::Format("projected %%.%dg > %%.%dg", std::numeric_limits<double>::max_digits10,
+                                          std::numeric_limits<double>::max_digits10);
+    return wxString::Format(fmt, projected, limit);
 }
 
 // RA positive is West, Dec positive is South, in arc-seconds; an axis with no pulse has no direction
